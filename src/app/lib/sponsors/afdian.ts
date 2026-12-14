@@ -82,12 +82,49 @@ async function fetchAfdianSponsors(
   }
 }
 
+class AfdianUncacheableError extends Error {
+  readonly result: AfdianSponsorsResult;
+
+  constructor(result: AfdianSponsorsResult) {
+    super(result.payload.em || `afdian error ${result.status}`);
+    this.name = 'AfdianUncacheableError';
+    this.result = result;
+  }
+}
+
+const fetchAfdianSponsorsRawCached = unstable_cache(
+  async (page: number, perPage: number, filterUserIds?: string): Promise<AfdianSponsorsResult> => {
+    const result = await fetchAfdianSponsors(page, perPage, filterUserIds);
+    // 失败响应或业务错误不进入 unstable_cache，防止 5 分钟缓存中毒。
+    if (!result.ok || result.payload.ec !== 200) {
+      throw new AfdianUncacheableError(result);
+    }
+    return result;
+  },
+  ['afdian-sponsors'],
+  { revalidate: 300, tags: ['afdian-sponsors'] },
+);
+
 /**
  * Afdian Sponsors 查询结果缓存（服务端）
  * - 用于减少上游请求，并支撑页面 SSR/ISR 首屏直出
+ * - 仅缓存成功响应（ok && ec === 200），失败直接返回给调用方而不写缓存
  */
-export const fetchAfdianSponsorsCached = unstable_cache(
-  async (page: number, perPage: number, filterUserIds?: string) => fetchAfdianSponsors(page, perPage, filterUserIds),
-  ['afdian-sponsors'],
-  { revalidate: 300 },
-);
+export async function fetchAfdianSponsorsCached(
+  page: number,
+  perPage: number,
+  filterUserIds?: string,
+): Promise<AfdianSponsorsResult> {
+  try {
+    return await fetchAfdianSponsorsRawCached(page, perPage, filterUserIds);
+  } catch (err) {
+    if (err instanceof AfdianUncacheableError) {
+      return err.result;
+    }
+    return {
+      ok: false,
+      status: 500,
+      payload: { ec: 500, em: 'fetch sponsors failed', data: undefined },
+    };
+  }
+}

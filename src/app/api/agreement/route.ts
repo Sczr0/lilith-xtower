@@ -33,6 +33,6 @@ export async function GET(request: Request) {
     });
   } catch (error) {
     console.error('Failed to read agreement file:', error);
-    return new NextResponse('协议文件加载失败', { status: 500 });
+    return new NextResponse('协议文件加载失败', { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 }

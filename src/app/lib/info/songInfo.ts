@@ -21,6 +21,7 @@ const UPSTREAM_BASE = 'https://somnia.xtower.site/info';
 const UPSTREAM_REFERER = 'https://xtower.site';
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 小时
+const FAILURE_COOLDOWN_MS = 60 * 1000; // 上游故障退避：1 分钟内直接返回 lastGood，避免每请求都打满 10s 超时
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 上游响应上限（正常约 35KB）
 
@@ -64,12 +65,14 @@ async function fetchUpstreamFile(path: string): Promise<string> {
       next: { revalidate: CACHE_TTL_MS / 1000 },
     });
     if (!response.ok) {
+      void response.body?.cancel();
       throw new Error(`上游返回 ${response.status}`);
     }
 
     // 预检 Content-Length，拒绝异常超大响应
     const contentLength = Number(response.headers.get('content-length') ?? 0);
     if (contentLength > MAX_RESPONSE_BYTES) {
+      void response.body?.cancel();
       throw new Error(`上游响应过大（${contentLength} bytes）`);
     }
 
@@ -96,6 +99,10 @@ export async function getSongInfoData(): Promise<SongInfoData> {
 
   if (cache.data && now - cache.fetchedAt < CACHE_TTL_MS) {
     return cache.data;
+  }
+
+  if (cache.lastGood && cache.failedAt !== null && now - cache.failedAt < FAILURE_COOLDOWN_MS) {
+    return cache.lastGood;
   }
 
   if (inflightPromise) {
@@ -131,4 +138,12 @@ export async function getSongInfoData(): Promise<SongInfoData> {
   })();
 
   return inflightPromise;
+}
+
+/** 主动失效曲目信息进程内缓存（供 purge 管理端点或测试调用）。 */
+export function invalidateSongInfoCache(): void {
+  const cache = getCacheEntry();
+  cache.data = null;
+  cache.fetchedAt = 0;
+  cache.failedAt = null;
 }

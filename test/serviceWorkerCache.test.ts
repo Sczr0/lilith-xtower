@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 /**
  * public/sw.js 的单测。
@@ -98,6 +98,7 @@ type SwInternals = {
     url: URL,
   ): Promise<Response | undefined>;
   networkFirstRsc(req: Request): Promise<Response>;
+  staleWhileRevalidate(req: Request, cacheName: string, event?: { waitUntil?: (p: Promise<unknown>) => void }): Promise<Response>;
   PUBLIC_PAGES: Set<string>;
   RSC_CACHE: string;
   API_CACHE_MAX_ENTRIES: number;
@@ -125,7 +126,7 @@ function loadServiceWorker(
     'Response',
     'URL',
     'fetch',
-    `${SW_SOURCE}\n;return { isProbablyCacheableResponse, isSrwApi, touchApiCache, isCacheFirstCandidate, isManifestRequest, isRscRequest, isRscPrefetchRequest, isRscPayloadResponse, rscCacheKey, matchCachedNavigation, networkFirstRsc, PUBLIC_PAGES, RSC_CACHE, API_CACHE_MAX_ENTRIES, API_LRU_KEY, SWR_API_PATTERNS };`,
+    `${SW_SOURCE}\n;return { isProbablyCacheableResponse, isSrwApi, touchApiCache, isCacheFirstCandidate, isManifestRequest, isRscRequest, isRscPrefetchRequest, isRscPayloadResponse, rscCacheKey, matchCachedNavigation, networkFirstRsc, staleWhileRevalidate, PUBLIC_PAGES, RSC_CACHE, API_CACHE_MAX_ENTRIES, API_LRU_KEY, SWR_API_PATTERNS };`,
   );
 
   return factory(
@@ -253,11 +254,54 @@ describe('sw.js manifest 不再 cache-first', () => {
   it('manifest 走 network-first，其它静态资源仍 cache-first', () => {
     const sw = loadServiceWorker();
     expect(sw.isCacheFirstCandidate(new URL(`${ORIGIN}/manifest.webmanifest`))).toBe(false);
+    expect(sw.isCacheFirstCandidate(new URL(`${ORIGIN}/precompiled/manifest.json`))).toBe(false);
     expect(sw.isManifestRequest(new URL(`${ORIGIN}/manifest.webmanifest`))).toBe(true);
     // 回归保护：immutable 的构建产物不应被一起挪走
     expect(sw.isCacheFirstCandidate(new URL(`${ORIGIN}/_next/static/chunks/a.js`))).toBe(true);
+    expect(sw.isCacheFirstCandidate(new URL(`${ORIGIN}/precompiled/about.68adda92.html`))).toBe(true);
     expect(sw.isCacheFirstCandidate(new URL(`${ORIGIN}/icons/icon-192.png`))).toBe(true);
     expect(sw.isManifestRequest(new URL(`${ORIGIN}/_next/static/chunks/a.js`))).toBe(false);
+  });
+
+  it('并发 touchApiCache 串行化，不丢失 LRU 条目', async () => {
+    const storage = createFakeCacheStorage();
+    const sw = loadServiceWorker(storage);
+    const cache = await storage.open('lilith-api-test');
+
+    const reqs = Array.from({ length: 10 }, (_, i) => new Request(`${ORIGIN}/api/public/profile/p${i}`));
+    await Promise.all(
+      reqs.map(async (req) => {
+        await cache.put(req, new Response('x'));
+        await sw.touchApiCache(cache, req);
+      }),
+    );
+
+    const lruRes = await cache.match(new Request(`${ORIGIN}/${sw.API_LRU_KEY}`));
+    const list = (await lruRes?.json()) as string[];
+    expect(list).toHaveLength(10);
+  });
+
+  it('staleWhileRevalidate 离线且缓存未命中时返回 Response.error()，命中时通过 waitUntil 保活刷新', async () => {
+    const storage = createFakeCacheStorage();
+    const offlineSw = loadServiceWorker(storage);
+    const missRes = await offlineSw.staleWhileRevalidate(new Request(`${ORIGIN}/api/qa`), 'lilith-api-test');
+    expect(missRes.type).toBe('error');
+
+    const cache = await storage.open('lilith-api-test');
+    await cache.put(new Request(`${ORIGIN}/api/qa`), new Response('cached', { status: 200 }));
+    const waitUntilMock = vi.fn();
+    const onlineSw = loadServiceWorker(storage, async () =>
+      new Response('fresh', { status: 200, headers: { 'Cache-Control': 'public, max-age=60' } }),
+    );
+    const hitRes = await onlineSw.staleWhileRevalidate(
+      new Request(`${ORIGIN}/api/qa`),
+      'lilith-api-test',
+      { waitUntil: waitUntilMock },
+    );
+    expect(await hitRes.text()).toBe('cached');
+    expect(waitUntilMock).toHaveBeenCalledTimes(1);
+    await waitUntilMock.mock.calls[0]?.[0];
+    expect(await (await cache.match(new Request(`${ORIGIN}/api/qa`)))?.text()).toBe('fresh');
   });
 });
 

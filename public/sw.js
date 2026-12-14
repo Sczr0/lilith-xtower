@@ -61,7 +61,7 @@ function isCacheFirstCandidate(url) {
   return (
     p.startsWith("/_next/static/") ||
     p.startsWith("/chunks/") ||
-    p.startsWith("/precompiled/") ||
+    (p.startsWith("/precompiled/") && p !== "/precompiled/manifest.json") ||
     p.startsWith("/icons/") ||
     p === "/favicon.ico"
   );
@@ -69,6 +69,10 @@ function isCacheFirstCandidate(url) {
 
 function isManifestRequest(url) {
   return url.pathname === "/manifest.webmanifest";
+}
+
+function isNetworkFirstStaticRequest(url) {
+  return isManifestRequest(url) || url.pathname === "/precompiled/manifest.json";
 }
 
 function isRscRequest(req, url) {
@@ -137,49 +141,61 @@ async function writeApiLruList(cache, list) {
   }
 }
 
-async function touchApiCache(cache, req) {
+let apiLruChain = Promise.resolve();
+
+function touchApiCache(cache, req) {
   const key = req.url;
-  const list = (await readApiLruList(cache)).filter((k) => k !== key);
-  list.push(key);
-  while (list.length > API_CACHE_MAX_ENTRIES) {
-    const evicted = list.shift();
-    if (!evicted) break;
-    try {
-      await cache.delete(evicted);
-    } catch {
-      /* ignore */
+  const run = apiLruChain.then(async () => {
+    const list = (await readApiLruList(cache)).filter((k) => k !== key);
+    list.push(key);
+    while (list.length > API_CACHE_MAX_ENTRIES) {
+      const evicted = list.shift();
+      if (!evicted) break;
+      try {
+        await cache.delete(evicted);
+      } catch {
+        /* ignore */
+      }
     }
-  }
-  await writeApiLruList(cache, list);
+    await writeApiLruList(cache, list);
+  });
+  apiLruChain = run.catch(() => {});
+  return run;
 }
 
-async function cacheFirst(req, cacheName) {
+async function cacheFirst(req, cacheName, event) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(req);
   if (cached) return cached;
   const res = await fetch(req);
   if (isProbablyCacheableResponse(res)) {
-    cache.put(req, res.clone()).catch(() => {});
+    const putPromise = cache.put(req, res.clone()).catch(() => {});
+    if (event && typeof event.waitUntil === "function") {
+      event.waitUntil(putPromise);
+    }
   }
   return res;
 }
 
-async function staleWhileRevalidate(req, cacheName) {
+async function staleWhileRevalidate(req, cacheName, event) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(req);
   const network = fetch(req)
-    .then((res) => {
+    .then(async (res) => {
       if (isProbablyCacheableResponse(res)) {
         const clone = res.clone();
-        cache
-          .put(req, clone)
-          .then(() => touchApiCache(cache, req))
-          .catch(() => {});
+        await cache.put(req, clone).then(() => touchApiCache(cache, req)).catch(() => {});
       }
       return res;
     })
-    .catch(() => cached);
-  return cached || network;
+    .catch(() => cached || Response.error());
+  if (cached) {
+    if (event && typeof event.waitUntil === "function") {
+      event.waitUntil(network.catch(() => {}));
+    }
+    return cached;
+  }
+  return network;
 }
 
 // 通知所有打开的同源页面（供离线提示条等 UI 联动）
@@ -265,7 +281,7 @@ async function writeRscCache(key, res) {
   }
 }
 
-async function networkFirstRsc(req) {
+async function networkFirstRsc(req, event) {
   const url = new URL(req.url);
   const prefetch = isRscPrefetchRequest(req);
   const cacheable = !prefetch && PUBLIC_PAGES.has(url.pathname);
@@ -284,7 +300,12 @@ async function networkFirstRsc(req) {
 
   if (!prefetch) notifyClients("NETWORK_OK", url.pathname);
   if (cacheable && isRscPayloadResponse(res) && isProbablyCacheableResponse(res)) {
-    await writeRscCache(key, res.clone());
+    const writePromise = writeRscCache(key, res.clone());
+    if (event && typeof event.waitUntil === "function") {
+      event.waitUntil(writePromise);
+    } else {
+      await writePromise;
+    }
   }
   return res;
 }
@@ -336,19 +357,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (isRscRequest(req, url)) {
-    event.respondWith(networkFirstRsc(req));
+    event.respondWith(networkFirstRsc(req, event));
     return;
   }
-  if (isManifestRequest(url)) {
+  if (isNetworkFirstStaticRequest(url)) {
     event.respondWith(networkFirstStatic(req, STATIC_CACHE));
     return;
   }
   if (isCacheFirstCandidate(url)) {
-    event.respondWith(cacheFirst(req, STATIC_CACHE));
+    event.respondWith(cacheFirst(req, STATIC_CACHE, event));
     return;
   }
   if (isSrwApi(url)) {
-    event.respondWith(staleWhileRevalidate(req, API_CACHE));
+    event.respondWith(staleWhileRevalidate(req, API_CACHE, event));
     return;
   }
 });

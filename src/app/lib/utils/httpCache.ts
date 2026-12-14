@@ -1,8 +1,23 @@
 import crypto from 'crypto';
 
+const cachedJsonPayloads = new WeakMap<object, { body: string; etag: string }>();
+
 export function computeWeakEtag(payload: string | Buffer): string {
   const hash = crypto.createHash('sha1').update(payload).digest('base64url');
   return `W/"${hash}"`;
+}
+
+/**
+ * 缓存同一内存对象引用对应的 JSON 序列化文本与弱 ETag，
+ * 避免缓存命中与 304 响应时每次请求都重复执行 JSON.stringify + SHA-1。
+ */
+export function getCachedJsonPayload(data: object): { body: string; etag: string } {
+  const cached = cachedJsonPayloads.get(data);
+  if (cached) return cached;
+  const body = JSON.stringify(data);
+  const entry = { body, etag: computeWeakEtag(body) };
+  cachedJsonPayloads.set(data, entry);
+  return entry;
 }
 
 /**

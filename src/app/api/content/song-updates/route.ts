@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getSongUpdates } from '@/app/lib/content/parser';
-import { computeWeakEtag, isEtagFresh } from '@/app/lib/utils/httpCache';
+import { getSongUpdatesAsync } from '@/app/lib/content/parser';
+import { getCachedJsonPayload, isEtagFresh } from '@/app/lib/utils/httpCache';
 
 export const runtime = 'nodejs';
 export const revalidate = 600;
@@ -14,9 +14,8 @@ const CACHE_CONTROL = 'public, max-age=0, s-maxage=600, stale-while-revalidate=8
 export async function GET(request: Request) {
   const ifNoneMatch = request.headers.get('if-none-match');
   try {
-    const updates = getSongUpdates();
-    const body = JSON.stringify(updates);
-    const etag = computeWeakEtag(body);
+    const updates = await getSongUpdatesAsync();
+    const { body, etag } = getCachedJsonPayload(updates);
 
     if (isEtagFresh(ifNoneMatch, etag)) {
       return new NextResponse(null, {
@@ -37,6 +36,6 @@ export async function GET(request: Request) {
     });
   } catch (error) {
     console.error('获取新曲速递失败:', error);
-    return NextResponse.json({ error: '获取新曲速递失败' }, { status: 500 });
+    return NextResponse.json({ error: '获取新曲速递失败' }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 }

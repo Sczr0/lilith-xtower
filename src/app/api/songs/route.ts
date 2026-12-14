@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSongInfoData } from '@/app/lib/info/songInfo';
-import { computeWeakEtag, isEtagFresh } from '@/app/lib/utils/httpCache';
+import { getCachedJsonPayload, isEtagFresh } from '@/app/lib/utils/httpCache';
 
 export const runtime = 'nodejs';
 export const revalidate = 3600;
@@ -16,8 +16,7 @@ export async function GET(request: Request) {
   const ifNoneMatch = request.headers.get('if-none-match');
   try {
     const data = await getSongInfoData();
-    const body = JSON.stringify(data);
-    const etag = computeWeakEtag(body);
+    const { body, etag } = getCachedJsonPayload(data);
 
     if (isEtagFresh(ifNoneMatch, etag)) {
       return new NextResponse(null, {

@@ -105,10 +105,10 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        // 排除 /api/stats：其缓存由路由按响应状态自行下发（成功 public s-maxage=60 /
-        // 失败 no-store）。必须在此让路——Next 的 config headers 会覆盖路由设置的同名头，
-        // 否则这条兜底 no-store 会把 stats 的公开缓存一起盖掉。
-        source: "/api/((?!stats(?:/|$)).*)",
+        // 排除由路由按响应状态自行下发 Cache-Control 的接口（成功 public / 失败 no-store），
+        // 避免 Next config headers() 覆盖路由层设置并把错误响应一起缓存（如 LILITH-XTOWER-Z）。
+        source:
+          "/api/((?!stats(?:/|$)|proxy/image(?:/|$)|leaderboard/rks/(?:top|by-rank)(?:/|$)|public/profile(?:/|$)|content(?:/|$)|songs(?:/|$)|qa(?:/|$)|agreement(?:/|$)).*)",
         headers: [
           {
             key: "Cache-Control",
@@ -133,90 +133,14 @@ const nextConfig: NextConfig = {
           },
         ],
       },
-      // 注意：公开只读接口的缓存规则必须排在 /api/:path* no-store 之后，
-      // 同名头多条规则匹配时后者覆盖前者（Next.js 官方语义）。
+      // 公开只读接口（leaderboard/public-profile/content/songs/qa/agreement/proxy-image）均已由
+      // 各自 Route Handler 按响应状态自行下发 Cache-Control（成功 public / 失败 no-store）。
       {
-        source: "/api/leaderboard/rks/top",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=0, s-maxage=120, stale-while-revalidate=600",
-          },
-        ],
-      },
-      {
-        source: "/api/leaderboard/rks/by-rank",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=0, s-maxage=120, stale-while-revalidate=600",
-          },
-        ],
-      },
-      {
-        source: "/api/public/profile/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=0, s-maxage=300, stale-while-revalidate=3600",
-          },
-        ],
-      },
-      // 注意：/api/stats/:path* 的缓存规则已移除 —— 它统一下发 public 60s，
-      // 会把上游 5xx 一起缓存 60s；且 Next 的 config headers 会覆盖路由自行设置的头，
-      // 导致路由无法按状态区分。现由 src/app/api/stats/[...path]/route.ts 按响应状态下发
-      // （成功 public s-maxage=60 / 失败 no-store）。
-      {
-        source: "/internal/:path*",
+        source: "/internal/((?!sponsors(?:/|$)).*)",
         headers: [
           {
             key: "Cache-Control",
             value: "no-store",
-          },
-        ],
-      },
-      {
-        source: "/api/content/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=0, s-maxage=600, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        source: "/api/songs",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=0, s-maxage=3600, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        source: "/api/qa",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=0, s-maxage=600, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        source: "/api/agreement",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=0, s-maxage=600, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        source: "/internal/sponsors",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=60, s-maxage=300, stale-while-revalidate=600",
           },
         ],
       },

@@ -6,6 +6,7 @@ import { revalidatePath, revalidateTag } from 'next/cache';
 import { invalidateAgreementCache } from '@/app/lib/content/agreement';
 import { invalidateContentCache } from '@/app/lib/content/parser';
 import { invalidateQACache } from '@/app/lib/qa';
+import { invalidateSongInfoCache } from '@/app/lib/info/songInfo';
 import { clearPublicProxyCache } from '@/app/lib/api/publicProxyCache';
 
 export const runtime = 'nodejs';
@@ -130,6 +131,7 @@ export async function POST(request: NextRequest) {
     invalidateContentCache();
     invalidateQACache();
     invalidateAgreementCache();
+    invalidateSongInfoCache();
     clearPublicProxyCache();
   }
 

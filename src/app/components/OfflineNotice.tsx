@@ -35,10 +35,11 @@ export function OfflineNotice() {
       else if (type === "NETWORK_OK") setFallback(false);
     };
     const onOnline = () => setFallback(false);
-    window.addEventListener("message", onMessage);
+    const sw = typeof navigator !== "undefined" && "serviceWorker" in navigator ? navigator.serviceWorker : null;
+    sw?.addEventListener("message", onMessage as EventListener);
     window.addEventListener("online", onOnline);
     return () => {
-      window.removeEventListener("message", onMessage);
+      sw?.removeEventListener("message", onMessage as EventListener);
       window.removeEventListener("online", onOnline);
     };
   }, []);

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { isEtagFresh, computeWeakEtag } from '../httpCache';
+import { describe, it, expect, vi } from 'vitest';
+import { isEtagFresh, computeWeakEtag, getCachedJsonPayload } from '../httpCache';
 
 describe('isEtagFresh', () => {
   it('returns false for null if-none-match', () => {
@@ -68,5 +68,29 @@ describe('computeWeakEtag', () => {
     const etag = computeWeakEtag(buffer);
     expect(etag).toMatch(/^W\/"/);
     expect(isEtagFresh(etag, etag)).toBe(true);
+  });
+});
+
+describe('getCachedJsonPayload', () => {
+  it('reuses cached { body, etag } across repeated calls for the same object reference', () => {
+    const data = { songs: [{ id: 'a', name: 'Song A' }], version: '1.0' };
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const first = getCachedJsonPayload(data);
+      const second = getCachedJsonPayload(data);
+      expect(second).toBe(first);
+      expect(first.body).toBe('{"songs":[{"id":"a","name":"Song A"}],"version":"1.0"}');
+      expect(first.etag).toBe(computeWeakEtag(first.body));
+      expect(stringifySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('computes distinct entries for distinct object references', () => {
+    const a = { count: 1 };
+    const b = { count: 2 };
+    expect(getCachedJsonPayload(a)).not.toBe(getCachedJsonPayload(b));
+    expect(getCachedJsonPayload(a).etag).not.toBe(getCachedJsonPayload(b).etag);
   });
 });

@@ -81,4 +81,16 @@ describe('GET /api/stats/[...path]', () => {
     expect(res.status).toBe(502);
     await expect(res.json()).resolves.toEqual({ error: '统计API请求失败：fetch failed' });
   });
+
+  it('拒绝包含 .. 或非法段的路径穿越请求', async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { GET } = await import('../route');
+    const res = await GET(createRequest(), routeContext(['..', '..', 'admin']));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.status).toBe(404);
+    expect(res.headers.get('Cache-Control')).toBe('no-store, no-cache');
+  });
 });

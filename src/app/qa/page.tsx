@@ -3,7 +3,7 @@ import { SiteHeader } from '../components/SiteHeader';
 import { PageShell } from '../components/PageShell';
 import { buttonStyles } from '../components/ui/styles';
 import { QAList } from './components/QAList';
-import { getAllQA } from '../lib/qa';
+import { getAllQAAsync } from '../lib/qa';
 import { safeJsonLdStringify } from '../lib/security/safeJsonLdStringify';
 import { SITE_URL } from '../utils/site-url';
 import { buildGoHref } from '../utils/outbound';
@@ -34,7 +34,7 @@ export default async function QAPage() {
   let qaData: QAItem[];
   
   try {
-    const data = getAllQA();
+    const data = await getAllQAAsync();
     qaData = data && data.length > 0 ? data : DEFAULT_QA_DATA;
   } catch (error) {
     console.error('Failed to load QA data:', error);

@@ -11,9 +11,14 @@ const CACHE_CONTROL_ERR = 'no-store';
 export async function GET(request: Request) {
   const ifNoneMatch = request.headers.get('if-none-match');
   const url = new URL(request.url);
-  const page = Math.max(1, Number(url.searchParams.get('page') ?? '1'));
-  const perPage = Math.min(100, Math.max(1, Number(url.searchParams.get('per_page') ?? '12')));
-  const filterUserIds = url.searchParams.get('user_id') || undefined; // 可选的过滤
+  const rawPage = Number(url.searchParams.get('page') ?? '1');
+  const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
+  const rawPerPage = Number(url.searchParams.get('per_page') ?? '12');
+  const perPage = Number.isFinite(rawPerPage) ? Math.min(100, Math.max(1, Math.floor(rawPerPage))) : 12;
+  const rawUserId = (url.searchParams.get('user_id') ?? '').trim();
+  const filterUserIds = rawUserId && rawUserId.length <= 128 && /^[a-zA-Z0-9,_-]+$/.test(rawUserId)
+    ? rawUserId
+    : undefined; // 可选的过滤
 
   try {
     const result = await fetchAfdianSponsorsCached(page, perPage, filterUserIds);

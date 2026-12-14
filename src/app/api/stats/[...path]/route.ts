@@ -21,10 +21,30 @@ const ERROR_CACHE_CONTROL = 'no-store, no-cache';
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
+function hasUnsafePathSegment(pathParts: string[]): boolean {
+  return pathParts.some(
+    (part) => part === '.' || part === '..' || part.includes('/') || part.includes('\\') || part.includes('\0'),
+  );
+}
+
 export async function GET(req: NextRequest, context: RouteContext) {
   const { path } = await context.params;
+  if (hasUnsafePathSegment(path)) {
+    return NextResponse.json(
+      { error: 'Not Found' },
+      { status: 404, headers: { 'Cache-Control': ERROR_CACHE_CONTROL } },
+    );
+  }
   const safePath = path.filter(Boolean).map(encodeURIComponent).join('/');
-  const upstream = `${UPSTREAM_BASE}/api/v1/stats/${safePath}${req.nextUrl.search}`;
+  const upstreamUrl = new URL(`${UPSTREAM_BASE}/api/v1/stats/${safePath}`);
+  if (!upstreamUrl.pathname.startsWith('/api/v1/stats/')) {
+    return NextResponse.json(
+      { error: 'Not Found' },
+      { status: 404, headers: { 'Cache-Control': ERROR_CACHE_CONTROL } },
+    );
+  }
+  upstreamUrl.search = req.nextUrl.search;
+  const upstream = upstreamUrl.toString();
 
   try {
     const res = await fetch(upstream, {
