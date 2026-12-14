@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockCookies, mockGetIronSession, mockIsAuthSessionRevoked } = vi.hoisted(() => ({
+const { mockCookies, mockGetIronSession, mockIsAuthSessionRevoked, mockIsCredentialRevoked } = vi.hoisted(() => ({
   mockCookies: vi.fn(),
   mockGetIronSession: vi.fn(),
   mockIsAuthSessionRevoked: vi.fn(),
+  mockIsCredentialRevoked: vi.fn(),
 }))
 
 vi.mock('next/headers', () => ({
@@ -16,9 +17,11 @@ vi.mock('iron-session', () => ({
 
 vi.mock('../sessionRevocation', () => ({
   isAuthSessionRevoked: mockIsAuthSessionRevoked,
+  isCredentialRevoked: mockIsCredentialRevoked,
 }))
 
 import {
+  buildCredentialRevocationKey,
   ensureAuthSessionKey,
   getAuthSession,
   getAuthSessionTtlMs,
@@ -30,6 +33,8 @@ describe('auth/session helpers', () => {
     mockCookies.mockReset()
     mockGetIronSession.mockReset()
     mockIsAuthSessionRevoked.mockReset()
+    mockIsCredentialRevoked.mockReset()
+    mockIsCredentialRevoked.mockReturnValue(false)
     mockCookies.mockResolvedValue({})
     process.env.AUTH_SESSION_PASSWORD = '12345678901234567890123456789012'
   })
@@ -98,6 +103,8 @@ describe('getAuthSession revoke integration', () => {
     mockCookies.mockReset()
     mockGetIronSession.mockReset()
     mockIsAuthSessionRevoked.mockReset()
+    mockIsCredentialRevoked.mockReset()
+    mockIsCredentialRevoked.mockReturnValue(false)
     mockCookies.mockResolvedValue({})
     process.env.AUTH_SESSION_PASSWORD = '12345678901234567890123456789012'
   })
@@ -150,5 +157,58 @@ describe('getAuthSession revoke integration', () => {
     expect(destroy).not.toHaveBeenCalled()
     expect(session.credential).toBeDefined()
     expect(session.sessionKey).toBe('abc')
+  })
+
+  it('destroys session when credential-level watermark is revoked (logout all)', async () => {
+    const destroy = vi.fn()
+    const credential = { type: 'session' as const, token: 'token_plain', timestamp: 1700000000000 }
+    const session = {
+      sessionKey: 'other-device-sid',
+      credential,
+      createdAt: 1700000001000,
+      taptapVersion: 'cn',
+      destroy,
+    }
+
+    mockGetIronSession.mockResolvedValue(session)
+    mockIsAuthSessionRevoked.mockReturnValue(false)
+    mockIsCredentialRevoked.mockReturnValue(true)
+
+    const result = await getAuthSession()
+
+    expect(result).toBe(session)
+    expect(mockIsCredentialRevoked).toHaveBeenCalledWith(buildCredentialRevocationKey(credential), 1700000001000)
+    expect(destroy).toHaveBeenCalledTimes(1)
+    expect(session.credential).toBeUndefined()
+  })
+
+  it('does not throw in read-only RSC context when session.destroy throws or readOnly is true', async () => {
+    const destroy = vi.fn(() => {
+      throw new Error('Cookies can only be modified in a Server Action or Route Handler')
+    })
+    const session = {
+      sessionKey: 'abc',
+      credential: { type: 'session', token: 'token_plain', timestamp: 1700000000000 },
+      createdAt: 1700000001000,
+      destroy,
+    }
+
+    mockGetIronSession.mockResolvedValue(session)
+    mockIsAuthSessionRevoked.mockReturnValue(true)
+
+    await expect(getAuthSession()).resolves.toBe(session)
+    expect(session.credential).toBeUndefined()
+
+    const destroy2 = vi.fn()
+    const session2 = {
+      sessionKey: 'abc',
+      credential: { type: 'session', token: 'token_plain', timestamp: 1700000000000 },
+      createdAt: 1700000001000,
+      destroy: destroy2,
+    }
+    mockGetIronSession.mockResolvedValue(session2)
+    await expect(getAuthSession({ readOnly: true })).resolves.toBe(session2)
+    expect(destroy2).not.toHaveBeenCalled()
+    expect(session2.credential).toBeUndefined()
   })
 })

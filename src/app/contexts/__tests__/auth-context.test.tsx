@@ -31,7 +31,13 @@ vi.mock('next/dynamic', () => ({
   __esModule: true,
   default: (loader: () => Promise<unknown>) => {
     const testId = String(loader).includes('SessionExpiredModal') ? 'session-expired-modal' : 'dynamic-modal';
-    const DynamicPlaceholder = () => <div data-testid={testId} />;
+    const DynamicPlaceholder = (props: { onReLogin?: () => void; onDismiss?: () => void }) => (
+      <div data-testid={testId}>
+        {testId === 'session-expired-modal' && props.onReLogin && (
+          <button onClick={props.onReLogin}>relogin</button>
+        )}
+      </div>
+    );
     DynamicPlaceholder.displayName = `DynamicPlaceholder(${testId})`;
     return DynamicPlaceholder;
   },
@@ -381,5 +387,74 @@ describe('AuthContext value 身份稳定性', () => {
     );
 
     expect(seen[seen.length - 1]).toBe(identityBeforeNavigation);
+  });
+});
+
+describe('AuthContext 弹窗关闭与登录页跳转防重入', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    pathnameMock.current = '/';
+    routerMock.replace.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('点击 SessionExpiredModal 重新登录按钮时关闭弹窗并跳转 /login', async () => {
+    AuthStorage.setCachedLogin(true);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(GUEST_PAYLOAD)));
+
+    render(
+      <AuthProvider>
+        <AuthStateProbe />
+      </AuthProvider>,
+    );
+
+    const modal = await screen.findByTestId('session-expired-modal');
+    expect(modal).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'relogin' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('session-expired-modal')).toBeNull();
+    });
+    expect(routerMock.replace).toHaveBeenCalledWith('/login');
+  });
+
+  it('在 /login 页面调用 login 时不抢占跳转，保留 postLoginRedirect 给 LoginPage', async () => {
+    pathnameMock.current = '/login';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/session/status')) {
+          return jsonResponse(GUEST_PAYLOAD);
+        }
+        if (url.includes('/api/session/login')) {
+          return jsonResponse({ success: true, ...AUTHED_PAYLOAD, consentRequired: false });
+        }
+        if (url.includes('/api/health')) {
+          return jsonResponse({ status: 'ok' });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    render(
+      <AuthProvider>
+        <AuthStateProbe />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('guest');
+    fireEvent.click(screen.getByRole('button', { name: 'login' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-state').textContent).toBe('authed');
+    });
+    expect(routerMock.replace).not.toHaveBeenCalled();
   });
 });

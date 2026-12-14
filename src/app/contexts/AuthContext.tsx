@@ -180,6 +180,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (payload.isAuthenticated) {
         AuthAPI.checkHealth()
           .then((ok) => {
+            if (requestId !== sessionRequestIdRef.current) return;
             if (!ok) {
               setAuthState((prev) => ({
                 ...prev,
@@ -259,6 +260,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const performClientLogout = useCallback(
     (reason: 'manual' | 'banned', detail?: string | null) => {
       if (reason === 'banned' && banHandlingRef.current) return;
+      sessionRequestIdRef.current += 1;
 
       if (reason === 'banned') {
         banHandlingRef.current = true;
@@ -312,6 +314,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const login = useCallback(
     async (credential: AuthCredential, capToken?: string) => {
+      sessionRequestIdRef.current += 1;
       try {
         setAuthState((prev) => ({ ...prev, isLoading: true, error: null }));
 
@@ -361,6 +364,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
         // 记录本地登录缓存（UI 提示用途），便于首页“立即开始”直接进入仪表盘。
         AuthStorage.setCachedLogin(true);
 
+        setShowSessionExpired(false);
+
         // 服务端判定需要同意协议时，弹出确认；否则直接进入面板。
         if (consentRequired) {
           setAgreementHtml('');
@@ -369,7 +374,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
           // 仅为 UI 提示用途（菜单引导等）保留本地记号，不作为拦截依据。
           localStorage.setItem(AGREEMENT_ACCEPTED_KEY, 'true');
           triggerPostLoginPreload();
-          router.replace(consumePostLoginRedirect());
+          if (pathnameRef.current !== '/login') {
+            router.replace(consumePostLoginRedirect());
+          }
         }
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : '登录失败';
@@ -412,7 +419,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       localStorage.setItem(AGREEMENT_ACCEPTED_KEY, 'true');
       AuthStorage.setCachedLogin(true);
       triggerPostLoginPreload();
-      router.replace(consumePostLoginRedirect());
+      if (pathnameRef.current !== '/login') {
+        router.replace(consumePostLoginRedirect());
+      }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : '记录同意状态失败';
       setAuthState((prev) => ({ ...prev, error: errorMessage }));
@@ -481,7 +490,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
       )}
       {showSessionExpired && (
         <SessionExpiredModal
-          onReLogin={() => router.replace('/login')}
+          onReLogin={() => {
+            setShowSessionExpired(false);
+            router.replace('/login');
+          }}
           onDismiss={() => setShowSessionExpired(false)}
         />
       )}

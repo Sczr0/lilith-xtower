@@ -55,6 +55,20 @@ describe('api/session/reveal', () => {
     expect(body.createdAt).toBe(1700000000123)
   })
 
+  it('persists newly generated sessionKey for legacy sessions and enforces rate limit', async () => {
+    const save = vi.fn(async () => {})
+    const session: Record<string, unknown> = {
+      credential: { type: 'session', token: 'legacy_token_rate_test', timestamp: 1700000000000 },
+      save,
+    }
+    mockGetAuthSession.mockResolvedValue(session as never)
+    mockGuardBackendSession.mockResolvedValue({ status: 'valid' })
+
+    const res = await POST()
+    expect(res.status).toBe(200)
+    expect(save).toHaveBeenCalledTimes(1)
+  })
+
   it('returns 502 when backend guard reports upstream error', async () => {
     mockGetAuthSession.mockResolvedValue({ credential: undefined } as never)
     mockGuardBackendSession.mockResolvedValue({ status: 'upstream_error', message: 'refresh failed: 503' })

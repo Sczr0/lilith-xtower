@@ -6,6 +6,12 @@ vi.mock('@/app/lib/auth/authRequest', () => ({
 
 vi.mock('@/app/lib/auth/session', () => ({
   getAuthSession: vi.fn(),
+  getAuthSessionTtlMs: vi.fn(() => 604800000),
+  getSessionRevocationKey: vi.fn((s: { sessionKey?: string }) => (s.sessionKey ? `sid:${s.sessionKey}` : null)),
+}));
+
+vi.mock('@/app/lib/auth/sessionRevocation', () => ({
+  revokeAuthSession: vi.fn(),
 }));
 
 vi.mock('@/app/lib/auth/upstream', () => ({
@@ -14,6 +20,7 @@ vi.mock('@/app/lib/auth/upstream', () => ({
 
 import { buildAuthRequestBody } from '@/app/lib/auth/authRequest';
 import { getAuthSession } from '@/app/lib/auth/session';
+import { revokeAuthSession } from '@/app/lib/auth/sessionRevocation';
 import { getSeekendApiBaseUrl } from '@/app/lib/auth/upstream';
 import { POST } from '../route';
 
@@ -31,9 +38,10 @@ describe('api/session/validate', () => {
     mockGetSeekendApiBaseUrl.mockReturnValue('https://upstream.example');
   });
 
-  it('returns 403 + FORBIDDEN when upstream indicates global ban', async () => {
+  it('returns 403 + FORBIDDEN when upstream indicates global ban and revokes sessionKey', async () => {
     const destroy = vi.fn();
     mockGetAuthSession.mockResolvedValue({
+      sessionKey: 'banned-sid',
       credential: { type: 'session', token: 'token', timestamp: Date.now() },
       taptapVersion: 'cn',
       destroy,
@@ -52,6 +60,7 @@ describe('api/session/validate', () => {
     expect(body.code).toBe('FORBIDDEN');
     expect(body.error).toBe('管理员封禁文案');
     expect(body.shouldLogout).toBe(true);
+    expect(vi.mocked(revokeAuthSession)).toHaveBeenCalledWith('sid:banned-sid', 604800000);
     expect(destroy).toHaveBeenCalledTimes(1);
   });
 

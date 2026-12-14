@@ -23,7 +23,7 @@ const TIMEOUT_MS = 15_000;
  * 避免 catch-all 路由成为上游任意端点的公开代理面。
  * 可通过环境变量 API_PROXY_ALLOWED_PREFIXES 扩展（逗号分隔）。
  */
-const DEFAULT_ALLOWED_PREFIXES = ['auth', 'developer', 'leaderboard', 'public', 'image', 'songs'] as const;
+const DEFAULT_ALLOWED_PREFIXES = ['auth', 'developer', 'leaderboard', 'public', 'image', 'songs', 'verify'] as const;
 
 function parseAllowedPrefixes(): Set<string> {
   const raw = (process.env.API_PROXY_ALLOWED_PREFIXES ?? '').trim();
@@ -39,6 +39,12 @@ const ALLOWED_PREFIXES = parseAllowedPrefixes();
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
+function hasUnsafePathSegment(pathParts: string[]): boolean {
+  return pathParts.some(
+    (part) => part === '.' || part === '..' || part.includes('/') || part.includes('\\') || part.includes('\0'),
+  );
+}
+
 function buildUpstream(pathParts: string[], search: string) {
   const safe = pathParts.filter(Boolean).map(encodeURIComponent).join('/');
   const url = new URL(`${UPSTREAM_BASE}/api/v1/${safe}`);
@@ -47,8 +53,11 @@ function buildUpstream(pathParts: string[], search: string) {
 }
 
 function isAllowedProxyPath(pathParts: string[]): boolean {
+  if (hasUnsafePathSegment(pathParts)) return false;
   const first = pathParts[0]?.toLowerCase() ?? '';
-  return ALLOWED_PREFIXES.has(first);
+  if (!ALLOWED_PREFIXES.has(first)) return false;
+  const upstream = buildUpstream(pathParts, '');
+  return upstream.pathname.startsWith('/api/v1/');
 }
 
 function notFound() {
@@ -141,6 +150,7 @@ async function proxy(req: NextRequest, params: { path: string[] }) {
     }
 
     if (res.status >= 300 && res.status < 400) {
+      void res.body?.cancel();
       return new NextResponse(null, { status: res.status, headers: responseHeaders });
     }
 

@@ -1,11 +1,18 @@
 import { NextResponse } from 'next/server'
 import { timingSafeEqual } from 'node:crypto'
 
+import { resolveClientIpFromHeaders, slidingWindowAllow } from '@/app/lib/api/rateLimit'
+import {
+  DEBUG_AUTH_COOKIE_MAX_AGE_SECONDS,
+  DEBUG_AUTH_COOKIE_NAME,
+  signDebugAuthCookie,
+} from '@/app/lib/auth/debugAuthCookie'
+
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const COOKIE_NAME = 'phigros_debug_auth'
-const COOKIE_MAX_AGE_SECONDS = 10 * 60
+const RATE_LIMIT_MAX = 10
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000
 
 type JsonResponse = { success: true } | { success: false; error: string }
 
@@ -45,9 +52,27 @@ async function readKeyFromRequest(request: Request): Promise<string> {
   return normalizeKey(form.get('key'))
 }
 
+function resolveRequestOrigin(request: Request): string {
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+  const host = forwardedHost || request.headers.get('host')?.trim()
+  if (host) {
+    const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+    const proto =
+      forwardedProto === 'http' || forwardedProto === 'https'
+        ? forwardedProto
+        : new URL(request.url).protocol.replace(/:$/, '')
+    try {
+      return new URL(`${proto}://${host}`).origin
+    } catch {
+      // 回退到 request.url
+    }
+  }
+  return new URL(request.url).origin
+}
+
 function safeRedirectUrl(request: Request): URL {
-  // 说明：仅允许跳回 /debug-auth，避免 open redirect。
-  return new URL('/debug-auth', request.url)
+  // 说明：仅允许跳回 /debug-auth，避免 open redirect；优先使用转发头还原对外域名。
+  return new URL('/debug-auth', resolveRequestOrigin(request))
 }
 
 export async function POST(request: Request) {
@@ -64,11 +89,24 @@ export async function POST(request: Request) {
     })
   }
 
-  const key = await readKeyFromRequest(request)
-  const ok = safeEqual(key, requiredKey)
-
   const accept = request.headers.get('accept') || ''
   const wantsHtml = accept.includes('text/html')
+
+  const ip = resolveClientIpFromHeaders(request.headers)
+  if (!slidingWindowAllow(`debug-auth:${ip}`, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS)) {
+    if (wantsHtml) {
+      const url = safeRedirectUrl(request)
+      url.searchParams.set('auth', 'failed')
+      return NextResponse.redirect(url, { status: 303, headers: baseHeaders })
+    }
+    return NextResponse.json({ success: false, error: 'Too Many Requests' } satisfies JsonResponse, {
+      status: 429,
+      headers: baseHeaders,
+    })
+  }
+
+  const key = await readKeyFromRequest(request)
+  const ok = safeEqual(key, requiredKey)
 
   if (!ok) {
     if (wantsHtml) {
@@ -84,25 +122,27 @@ export async function POST(request: Request) {
     })
   }
 
+  const cookieValue = signDebugAuthCookie(requiredKey)
+
   if (wantsHtml) {
     const res = NextResponse.redirect(safeRedirectUrl(request), { status: 303, headers: baseHeaders })
-    res.cookies.set(COOKIE_NAME, '1', {
+    res.cookies.set(DEBUG_AUTH_COOKIE_NAME, cookieValue, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/debug-auth',
-      maxAge: COOKIE_MAX_AGE_SECONDS,
+      maxAge: DEBUG_AUTH_COOKIE_MAX_AGE_SECONDS,
     })
     return res
   }
 
   const res = NextResponse.json({ success: true } satisfies JsonResponse, { headers: baseHeaders })
-  res.cookies.set(COOKIE_NAME, '1', {
+  res.cookies.set(DEBUG_AUTH_COOKIE_NAME, cookieValue, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',
     path: '/debug-auth',
-    maxAge: COOKIE_MAX_AGE_SECONDS,
+    maxAge: DEBUG_AUTH_COOKIE_MAX_AGE_SECONDS,
   })
   return res
 }

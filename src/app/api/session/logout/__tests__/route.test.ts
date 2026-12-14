@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/app/lib/auth/session', () => ({
+  buildCredentialRevocationKey: vi.fn(() => 'cred:session:hash'),
   getAuthSession: vi.fn(),
   getAuthSessionTtlMs: vi.fn(),
   getSessionRevocationKey: vi.fn(),
@@ -12,32 +13,39 @@ vi.mock('@/app/lib/auth/phi-session', () => ({
 
 vi.mock('@/app/lib/auth/sessionRevocation', () => ({
   revokeAuthSession: vi.fn(),
+  revokeCredential: vi.fn(),
 }))
 
-import { getAuthSession, getAuthSessionTtlMs, getSessionRevocationKey } from '@/app/lib/auth/session'
+import { buildCredentialRevocationKey, getAuthSession, getAuthSessionTtlMs, getSessionRevocationKey } from '@/app/lib/auth/session'
 import { logoutBackendToken } from '@/app/lib/auth/phi-session'
-import { revokeAuthSession } from '@/app/lib/auth/sessionRevocation'
+import { revokeAuthSession, revokeCredential } from '@/app/lib/auth/sessionRevocation'
 import { POST } from '../route'
 
 describe('api/session/logout', () => {
+  const mockBuildCredentialRevocationKey = vi.mocked(buildCredentialRevocationKey)
   const mockGetAuthSession = vi.mocked(getAuthSession)
   const mockGetAuthSessionTtlMs = vi.mocked(getAuthSessionTtlMs)
   const mockGetSessionRevocationKey = vi.mocked(getSessionRevocationKey)
   const mockLogoutBackendToken = vi.mocked(logoutBackendToken)
   const mockRevokeAuthSession = vi.mocked(revokeAuthSession)
+  const mockRevokeCredential = vi.mocked(revokeCredential)
 
   beforeEach(() => {
+    mockBuildCredentialRevocationKey.mockClear()
     mockGetAuthSession.mockReset()
     mockGetAuthSessionTtlMs.mockReset()
     mockGetSessionRevocationKey.mockReset()
     mockLogoutBackendToken.mockReset()
     mockRevokeAuthSession.mockReset()
+    mockRevokeCredential.mockReset()
     mockGetAuthSessionTtlMs.mockReturnValue(30_000)
   })
 
-  it('revokes local session key and destroys session on logout', async () => {
+  it('revokes local session key and credential watermark on logout scope=all', async () => {
     const destroy = vi.fn()
+    const credential = { type: 'session', token: 'plain', timestamp: 123 }
     mockGetAuthSession.mockResolvedValue({
+      credential,
       backendAccessToken: 'backend-token',
       destroy,
     } as never)
@@ -49,6 +57,8 @@ describe('api/session/logout', () => {
     expect(mockLogoutBackendToken).toHaveBeenCalledWith('backend-token', 'all')
     expect(mockGetSessionRevocationKey).toHaveBeenCalledTimes(1)
     expect(mockRevokeAuthSession).toHaveBeenCalledWith('sid:abc', 30_000)
+    expect(mockBuildCredentialRevocationKey).toHaveBeenCalledWith(credential)
+    expect(mockRevokeCredential).toHaveBeenCalledWith('cred:session:hash', expect.any(Number), 30_000)
     expect(destroy).toHaveBeenCalledTimes(1)
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')

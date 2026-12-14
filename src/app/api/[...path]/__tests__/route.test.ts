@@ -91,6 +91,42 @@ describe('catch-all API proxy route', () => {
     expect(res.status).toBe(404);
   });
 
+  it('rejects dot-segment path traversal attempts with 404', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => new Response('unexpected', { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { GET } = await import('../route');
+    const res1 = await GET(createGetRequest(''), routeContext(['auth', '..', '..', 'admin']));
+    const res2 = await GET(createGetRequest(''), routeContext(['public', 'profile', '..', '..', 'secret']));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res1.status).toBe(404);
+    expect(res2.status).toBe(404);
+  });
+
+  it('allows POST /api/verify for SVG signature verification', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => new Response(JSON.stringify({ valid: true }), { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const req = {
+      method: 'POST',
+      headers: new Headers({ 'content-type': 'application/json', accept: 'application/json' }),
+      nextUrl: new URL('http://localhost/api/verify'),
+      text: async () => JSON.stringify({ svg: '<svg/>' }),
+    } as unknown as NextRequest;
+
+    const { POST } = await import('../route');
+    const res = await POST(req, routeContext(['verify']));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://mock-upstream.test/api/v1/verify');
+    expect(res.status).toBe(200);
+  });
+
   it('forwards upstream cookies but strips site-owned cookies from the request', async () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
       async () => new Response('ok', { status: 200 }),

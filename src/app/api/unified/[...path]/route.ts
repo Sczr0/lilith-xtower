@@ -7,6 +7,32 @@ export const dynamic = 'force-dynamic';
 
 const TIMEOUT_MS = 15_000;
 
+const DEFAULT_ALLOWED_PREFIXES = ['bind', 'unbind', 'setapitoken', 'token', 'get'] as const;
+
+function parseAllowedPrefixes(): Set<string> {
+  const raw = (process.env.UNIFIED_API_ALLOWED_PREFIXES ?? '').trim();
+  const prefixes = raw
+    .split(',')
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  const merged = prefixes.length ? prefixes : Array.from(DEFAULT_ALLOWED_PREFIXES);
+  return new Set(merged);
+}
+
+const ALLOWED_PREFIXES = parseAllowedPrefixes();
+
+function hasUnsafePathSegment(pathParts: string[]): boolean {
+  return pathParts.some(
+    (part) => part === '.' || part === '..' || part.includes('/') || part.includes('\\') || part.includes('\0'),
+  );
+}
+
+function isAllowedUnifiedPath(pathParts: string[]): boolean {
+  if (hasUnsafePathSegment(pathParts)) return false;
+  const first = pathParts.find(Boolean)?.toLowerCase() ?? '';
+  return ALLOWED_PREFIXES.has(first);
+}
+
 type RouteContext = { params: Promise<{ path: string[] }> };
 
 export async function GET(req: NextRequest, context: RouteContext) {
@@ -45,8 +71,22 @@ function buildUpstreamUrl(baseUrl: string, pathParts: string[], search: string) 
 }
 
 async function proxyToUnifiedApi(req: NextRequest, pathParts: string[]) {
+  if (!isAllowedUnifiedPath(pathParts)) {
+    return NextResponse.json(
+      { error: 'Not Found' },
+      { status: 404, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
   const upstreamBaseUrl = await resolveUnifiedApiUpstreamBaseUrl(req);
   const upstream = buildUpstreamUrl(upstreamBaseUrl, pathParts, req.nextUrl.search);
+  const basePathname = new URL(upstreamBaseUrl).pathname.replace(/\/+$/, '');
+  if (!upstream.pathname.startsWith(`${basePathname}/`)) {
+    return NextResponse.json(
+      { error: 'Not Found' },
+      { status: 404, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
   const method = req.method.toUpperCase();
 
   try {
@@ -71,7 +111,18 @@ async function proxyToUnifiedApi(req: NextRequest, pathParts: string[]) {
       body,
       signal: AbortSignal.timeout(TIMEOUT_MS),
       cache: 'no-store',
+      redirect: 'manual',
     });
+
+    if (res.status >= 300 && res.status < 400) {
+      void res.body?.cancel();
+      return new NextResponse(null, {
+        status: res.status,
+        headers: {
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
 
     const resContentType = res.headers.get('content-type') || 'application/json; charset=utf-8';
 

@@ -36,6 +36,7 @@ function isTransient(errorCode: string): boolean {
  */
 export class TapTapFlow extends DurableObject<Env> {
   private data: FlowState | null = null;
+  private polling = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -59,6 +60,10 @@ export class TapTapFlow extends DurableObject<Env> {
 
   private expired(d: FlowState, now: number): boolean {
     return now - d.createdAt > QR_TTL_MS || now >= d.expiresAt;
+  }
+
+  private cleanupDeadline(d: FlowState): number {
+    return Math.min(d.expiresAt, d.createdAt + QR_TTL_MS);
   }
 
   async create(input: {
@@ -109,9 +114,10 @@ export class TapTapFlow extends DurableObject<Env> {
       };
     }
 
-    // pending：自愈式补闹钟（覆盖部署前遗留的旧状态，以及闹钟意外丢失的情况）
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(d.nextPollAt);
+    // pending：自愈式补闹钟（覆盖部署前遗留的旧状态，以及闹钟意外丢失的情况）；
+    // 正在执行 pollOnce 时不重复补闹钟，避免并发打同一个一次性 device_code。
+    if (!this.polling && (await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Math.max(now + 1000, d.nextPollAt));
     }
     return {
       res: { status: 'Pending', retryAfter: toRetryAfterSecs(Math.max(0, d.nextPollAt - now)) },
@@ -128,47 +134,53 @@ export class TapTapFlow extends DurableObject<Env> {
       await this.clear();
       return;
     }
-    // 已确认/已终态：保留结果等 status() 取走，只需确保不再有闹钟。
+    // 已确认/已终态：保留结果等 status() 取走，并设兜底过期闹钟，防止用户关标签后明文 token 永久滞留。
     if (d.status !== 'pending') {
-      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.setAlarm(this.cleanupDeadline(d));
       return;
     }
     await this.pollOnce();
   }
 
   private async pollOnce(): Promise<void> {
+    if (this.polling) return;
     const d = this.data;
     if (!d || d.status !== 'pending') return;
 
-    // 关键：在真正打上游之前就推进并持久化 nextPollAt。
-    // 即使本轮被重复触发，也不会同时越过节流、并发打同一个一次性 device_code。
-    d.nextPollAt = Date.now() + d.intervalMs;
-    await this.save();
-
+    this.polling = true;
     try {
-      const sessionToken = await pollForToken(TAP_CONFIG[d.version], d.deviceCode, d.deviceId);
-      d.status = 'confirmed';
-      d.sessionToken = sessionToken;
-      d.nextPollAt = 0;
+      // 关键：在真正打上游之前就推进并持久化 nextPollAt。
+      // 即使本轮被重复触发，也不会同时越过节流、并发打同一个一次性 device_code。
+      d.nextPollAt = Date.now() + d.intervalMs;
       await this.save();
-      await this.ctx.storage.deleteAlarm();
-    } catch (err) {
-      if (err instanceof AuthPendingError) {
-        await this.ctx.storage.setAlarm(d.nextPollAt);
-        return;
+
+      try {
+        const sessionToken = await pollForToken(TAP_CONFIG[d.version], d.deviceCode, d.deviceId);
+        d.status = 'confirmed';
+        d.sessionToken = sessionToken;
+        d.nextPollAt = 0;
+        await this.save();
+        await this.ctx.storage.setAlarm(this.cleanupDeadline(d));
+      } catch (err) {
+        if (err instanceof AuthPendingError) {
+          await this.ctx.storage.setAlarm(d.nextPollAt);
+          return;
+        }
+        const { errorCode, message } = classifyError(err);
+        if (isTransient(errorCode)) {
+          await this.ctx.storage.setAlarm(d.nextPollAt);
+          return;
+        }
+        // 终态错误（凭证无效等）：落盘后停止轮询，设过期闹钟兜底清理。
+        d.status = 'error';
+        d.errorCode = errorCode;
+        d.errorMessage = message;
+        d.nextPollAt = 0;
+        await this.save();
+        await this.ctx.storage.setAlarm(this.cleanupDeadline(d));
       }
-      const { errorCode, message } = classifyError(err);
-      if (isTransient(errorCode)) {
-        await this.ctx.storage.setAlarm(d.nextPollAt);
-        return;
-      }
-      // 终态错误（凭证无效等）：落盘后停止轮询，等 status() 取走。
-      d.status = 'error';
-      d.errorCode = errorCode;
-      d.errorMessage = message;
-      d.nextPollAt = 0;
-      await this.save();
-      await this.ctx.storage.deleteAlarm();
+    } finally {
+      this.polling = false;
     }
   }
 }

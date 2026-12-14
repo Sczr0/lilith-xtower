@@ -1,7 +1,8 @@
 import type { IronSession } from 'iron-session'
 
-import type { AuthSessionData } from './session'
+import { getAuthSessionTtlMs, getSessionRevocationKey, type AuthSessionData } from './session'
 import { isBackendSessionError, refreshBackendToken } from './phi-session'
+import { revokeAuthSession } from './sessionRevocation'
 
 export type BackendSessionGuardMode = 'strict' | 'lazy'
 
@@ -108,6 +109,10 @@ export async function guardBackendSession(
     return { status: 'valid' }
   } catch (error) {
     if (isBackendSessionError(error) && error.status === 401) {
+      const revocationKey = getSessionRevocationKey(session)
+      if (revocationKey) {
+        revokeAuthSession(revocationKey, getAuthSessionTtlMs())
+      }
       clearBackendToken(session)
       session.destroy()
       return { status: 'invalid', reason: 'token_rejected' }

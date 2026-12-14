@@ -72,6 +72,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (decision === 'deny') {
+    void response.body?.cancel?.()
     const location = response.headers.get('location')
     if (!location) {
       return jsonNoStore({ message: '上游未返回拒绝跳转地址' }, 502)
@@ -80,6 +81,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (!response.ok) {
+    void response.body?.cancel?.()
     return jsonNoStore({ message: '授权请求已失效或已处理' }, response.status)
   }
 

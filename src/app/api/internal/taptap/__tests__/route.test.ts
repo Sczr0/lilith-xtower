@@ -48,6 +48,25 @@ describe('api/internal/taptap 过渡 shim（兼容旧客户端 4 动作）', () 
       await POST(makeRequest({ action: 'leancloud', version: 'cn', flowId: create.flowId }))
     ).json();
     expect(leancloud).toEqual({ sessionToken: 'r:session' });
+
+    // 交出 token 后立即从内存淘汰，重复兑换返回 400
+    const replayRes = await POST(makeRequest({ action: 'leancloud', version: 'cn', flowId: create.flowId }));
+    expect(replayRes.status).toBe(400);
+  });
+
+  it('上游 fetch 携带超时 AbortSignal', async () => {
+    let seenSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seenSignal = init?.signal ?? undefined;
+        return jsonRes({ qrId: 'qr-2', verificationUrl: 'https://accounts.taptap.cn/device', expiresIn: 300, interval: 1 });
+      }),
+    );
+
+    const res = await POST(makeRequest({ action: 'device_code', version: 'cn' }));
+    expect(res.status).toBe(200);
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
   });
 
   it('未授权时 poll_token 回 pending', async () => {

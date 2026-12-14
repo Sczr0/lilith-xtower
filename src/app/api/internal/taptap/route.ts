@@ -26,6 +26,8 @@ const UPSTREAM_BASE = (process.env.UNIFIED_API_BASE_URL || 'https://seekend.xtow
 const AUTH_BASE = `${UPSTREAM_BASE}/api/v1/auth/qrcode`;
 const FLOW_TTL_MS = 10 * 60 * 1000;
 const FLOW_SWEEP_INTERVAL = 64;
+const MAX_FLOWS = 1000;
+const UPSTREAM_TIMEOUT_MS = 15_000;
 
 type Flow = { qrId: string; version: 'cn' | 'global'; createdAt: number; sessionToken?: string; used?: boolean };
 
@@ -60,10 +62,21 @@ export async function POST(request: NextRequest) {
     const version: 'cn' | 'global' = body.version === 'global' ? 'global' : 'cn';
 
     if (action === 'device_code') {
-      const res = await fetch(`${AUTH_BASE}?taptapVersion=${version}`, { method: 'POST', cache: 'no-store' });
+      const res = await fetch(`${AUTH_BASE}?taptapVersion=${version}`, {
+        method: 'POST',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
       const data = (await res.json().catch(() => null)) as UpstreamCreate | null;
       if (!res.ok || !data?.qrId || !data?.verificationUrl) {
         return jsonNoStore({ error: data?.detail || data?.message || `获取二维码失败: ${res.status}` }, 502);
+      }
+      if (flows.size >= MAX_FLOWS) {
+        sweep();
+        if (flows.size >= MAX_FLOWS) {
+          const oldestKey = flows.keys().next().value;
+          if (oldestKey !== undefined) flows.delete(oldestKey);
+        }
       }
       const flowId = randomUUID();
       flows.set(flowId, { qrId: data.qrId, version, createdAt: Date.now() });
@@ -89,7 +102,10 @@ export async function POST(request: NextRequest) {
     if (action === 'poll_token') {
       if (flow.sessionToken) return jsonNoStore({ status: 'ok', token: {} });
 
-      const res = await fetch(`${AUTH_BASE}/${encodeURIComponent(flow.qrId)}/status`, { cache: 'no-store' });
+      const res = await fetch(`${AUTH_BASE}/${encodeURIComponent(flow.qrId)}/status`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
       const data = (await res.json().catch(() => null)) as UpstreamStatus | null;
       if (!res.ok || !data?.status) return jsonNoStore({ status: 'error', msg: `获取授权状态失败: ${res.status}` });
 
@@ -118,9 +134,9 @@ export async function POST(request: NextRequest) {
     // action === 'leancloud'
     if (!flow.sessionToken) return jsonNoStore({ error: '授权尚未完成' }, 400);
     if (flow.used) return jsonNoStore({ error: '授权流程无效或已过期' }, 400);
-    flow.used = true;
-    track();
-    return jsonNoStore({ sessionToken: flow.sessionToken });
+    const token = flow.sessionToken;
+    flows.delete(flowId);
+    return jsonNoStore({ sessionToken: token });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     return jsonNoStore({ error: `登录失败：${message}` }, 500);

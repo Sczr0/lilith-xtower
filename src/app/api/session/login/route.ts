@@ -4,7 +4,13 @@ import { buildAuthRequestBody } from '@/app/lib/auth/authRequest';
 import { toCredentialSummary } from '@/app/lib/auth/credentialSummary';
 import { getConsentStatus } from '@/app/lib/auth/consent';
 import { exchangeBackendToken } from '@/app/lib/auth/phi-session';
-import { ensureAuthSessionKey, getAuthSession } from '@/app/lib/auth/session';
+import {
+  ensureAuthSessionKey,
+  getAuthSession,
+  getAuthSessionTtlMs,
+  getSessionRevocationKey,
+} from '@/app/lib/auth/session';
+import { revokeAuthSession } from '@/app/lib/auth/sessionRevocation';
 import { getSeekendApiBaseUrl } from '@/app/lib/auth/upstream';
 import { upstreamFetch } from '@/app/lib/api/upstreamFetch';
 import type { AuthCredential, TapTapVersion } from '@/app/lib/types/auth';
@@ -147,9 +153,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    void response.body?.cancel?.();
+
     const backendTokenData = await backendTokenPromise;
 
     const session = await getAuthSession();
+    // 切换账号 / 重登防护：先撤销并清理旧会话状态，再轮换 sessionKey，
+    // 防止旧账号的 backendAccessToken 或协议同意记录残留到新登录会话上。
+    const previousRevocationKey = getSessionRevocationKey(session);
+    if (previousRevocationKey) {
+      revokeAuthSession(previousRevocationKey, getAuthSessionTtlMs());
+    }
+    delete session.sessionKey;
+    delete session.backendAccessToken;
+    delete session.backendExpAt;
+    delete session.acceptedAgreementVersion;
+    delete session.acceptedPrivacyVersion;
+    delete session.acceptedAt;
+
     ensureAuthSessionKey(session);
     session.credential = credential;
     session.taptapVersion = taptapVersion;

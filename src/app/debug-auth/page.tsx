@@ -5,11 +5,10 @@ import { notFound } from 'next/navigation'
 import { AuthInspectorPage } from '../components/AuthInspectorPage'
 import { PageShell } from '../components/PageShell'
 import { SiteHeader } from '../components/SiteHeader'
+import { DEBUG_AUTH_COOKIE_NAME, verifyDebugAuthCookie } from '../lib/auth/debugAuthCookie'
 import { buttonStyles, cardStyles, inputStyles } from '../components/ui/styles'
 
 type SearchParams = Record<string, string | string[] | undefined>
-
-const DEBUG_AUTH_COOKIE = 'phigros_debug_auth'
 
 function readAuthResult(searchParams: SearchParams): string {
   const value = searchParams.auth
@@ -82,7 +81,7 @@ export default async function DebugAuthPage({ searchParams }: { searchParams: Pr
     if (!requiredKey) notFound()
 
     const cookieStore = await cookies()
-    const authed = cookieStore.get(DEBUG_AUTH_COOKIE)?.value === '1'
+    const authed = verifyDebugAuthCookie(cookieStore.get(DEBUG_AUTH_COOKIE_NAME)?.value, requiredKey)
     if (!authed) {
       const resolvedSearchParams = await searchParams
       return <DebugAuthGate failed={readAuthResult(resolvedSearchParams) === 'failed'} />

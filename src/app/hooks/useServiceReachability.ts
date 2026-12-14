@@ -27,7 +27,10 @@ export function useServiceReachability({ shouldPoll, url = DEFAULT_URL, onReacha
     }
   }, []);
 
+  const activeRef = useRef(false);
+
   const stop = useCallback(() => {
+    activeRef.current = false;
     clearTimer();
     abortRef.current?.abort();
     abortRef.current = null;
@@ -36,6 +39,7 @@ export function useServiceReachability({ shouldPoll, url = DEFAULT_URL, onReacha
   }, [clearTimer]);
 
   const schedule = useCallback((delay: number) => {
+    if (!activeRef.current) return;
     clearTimer();
     timerRef.current = window.setTimeout(() => {
       void tickRef.current?.();
@@ -46,7 +50,7 @@ export function useServiceReachability({ shouldPoll, url = DEFAULT_URL, onReacha
   // react-hooks/refs 规则（ref 不应参与渲染）
   useEffect(() => {
     tickRef.current = async () => {
-      if (isPollingRef.current) return;
+      if (!activeRef.current || isPollingRef.current) return;
       if (document.hidden) {
         // 说明：延迟到页面可见时再尝试
         schedule(2000);
@@ -64,7 +68,11 @@ export function useServiceReachability({ shouldPoll, url = DEFAULT_URL, onReacha
       abortRef.current = ac;
 
       // 超时控制
-      const timeoutId = window.setTimeout(() => ac.abort(), 4000);
+      let timedOut = false;
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        ac.abort();
+      }, 4000);
 
       try {
         const res = await fetch(url, {
@@ -83,6 +91,7 @@ export function useServiceReachability({ shouldPoll, url = DEFAULT_URL, onReacha
           } catch {
             ok = false;
           }
+          if (!activeRef.current || (ac.signal.aborted && !timedOut)) return;
           if (ok) {
             stop();
             onReachable?.();
@@ -95,6 +104,8 @@ export function useServiceReachability({ shouldPoll, url = DEFAULT_URL, onReacha
         window.clearTimeout(timeoutId);
         isPollingRef.current = false;
       }
+
+      if (!activeRef.current || (ac.signal.aborted && !timedOut)) return;
 
       // 失败：指数退避直至封顶
       const delays = delaysRef.current;
@@ -113,11 +124,14 @@ export function useServiceReachability({ shouldPoll, url = DEFAULT_URL, onReacha
     }
 
     // 立即尝试一次
+    activeRef.current = true;
     backoffIndexRef.current = 0;
     schedule(0);
 
     const handleOnline = () => schedule(0);
-    const handleVisible = () => schedule(0);
+    const handleVisible = () => {
+      if (!document.hidden) schedule(0);
+    };
     window.addEventListener("online", handleOnline);
     document.addEventListener("visibilitychange", handleVisible);
 

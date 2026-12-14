@@ -28,7 +28,7 @@ export default async function DelegationConsentPage({ searchParams }: PageProps)
     return <StatePage title="授权请求无效" detail="缺少 request_id，请回到应用重新发起授权。" />
   }
 
-  const session = await getAuthSession()
+  const session = await getAuthSession({ readOnly: true })
   if (!session.credential) {
     const next = `/delegations/consent?request_id=${encodeURIComponent(requestId)}`
     redirect(`/login?next=${encodeURIComponent(next)}`)

@@ -3,7 +3,7 @@ import { getIronSession, type IronSession, type SessionOptions } from 'iron-sess
 
 import type { AuthCredential, TapTapVersion } from '../types/auth'
 import { AUTH_SESSION_COOKIE_NAME } from '../constants/cookies'
-import { isAuthSessionRevoked } from './sessionRevocation'
+import { isAuthSessionRevoked, isCredentialRevoked } from './sessionRevocation'
 
 export type AuthSessionData = {
   credential?: AuthCredential
@@ -107,6 +107,10 @@ function clearAuthSessionData(session: IronSession<AuthSessionData>): void {
   delete session.acceptedAt
 }
 
+export function buildCredentialRevocationKey(credential: AuthCredential): string {
+  return `cred:${buildCredentialFingerprint(credential)}`
+}
+
 export function getSessionRevocationKey(data: Pick<AuthSessionData, 'sessionKey' | 'credential' | 'createdAt' | 'taptapVersion'>): string | null {
   const normalizedSessionKey = data.sessionKey?.trim()
   if (normalizedSessionKey) {
@@ -164,14 +168,26 @@ function getSessionOptions(): SessionOptions {
   }
 }
 
-export async function getAuthSession(): Promise<IronSession<AuthSessionData>> {
-  const options = getSessionOptions()
+export async function getAuthSession(options?: { readOnly?: boolean }): Promise<IronSession<AuthSessionData>> {
+  const sessionOptions = getSessionOptions()
   const cookieStore = await cookies()
-  const session = await getIronSession<AuthSessionData>(cookieStore, options)
+  const session = await getIronSession<AuthSessionData>(cookieStore, sessionOptions)
 
   const revocationKey = getSessionRevocationKey(session)
-  if (revocationKey && isAuthSessionRevoked(revocationKey)) {
-    session.destroy()
+  const credentialRevoked =
+    session.credential && typeof session.createdAt === 'number'
+      ? isCredentialRevoked(buildCredentialRevocationKey(session.credential), session.createdAt)
+      : false
+  const sessionRevoked = revocationKey ? isAuthSessionRevoked(revocationKey) : false
+
+  if (sessionRevoked || credentialRevoked) {
+    if (!options?.readOnly) {
+      try {
+        session.destroy()
+      } catch {
+        // Server Component 等只读 cookies() 上下文禁止 Set-Cookie，仅清空内存字段即可
+      }
+    }
     clearAuthSessionData(session)
   }
 

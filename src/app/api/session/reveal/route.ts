@@ -52,7 +52,11 @@ export async function POST() {
       return NextResponse.json(payload, { status: 401, headers: { 'Cache-Control': 'no-store' } })
     }
 
+    const hadSessionKey = Boolean(session.sessionKey?.trim())
     const sessionKey = ensureAuthSessionKey(session)
+    if (!hadSessionKey && typeof session.save === 'function') {
+      await session.save()
+    }
     if (!allowReveal(sessionKey)) {
       return NextResponse.json(
         { success: false, error: '请求过于频繁，请稍后重试' },

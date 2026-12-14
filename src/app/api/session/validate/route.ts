@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 
 import { buildAuthRequestBody } from '@/app/lib/auth/authRequest';
-import { getAuthSession } from '@/app/lib/auth/session';
+import { getAuthSession, getAuthSessionTtlMs, getSessionRevocationKey } from '@/app/lib/auth/session';
+import { revokeAuthSession } from '@/app/lib/auth/sessionRevocation';
 import { getSeekendApiBaseUrl } from '@/app/lib/auth/upstream';
 import { upstreamFetch } from '@/app/lib/api/upstreamFetch';
 
@@ -77,12 +78,17 @@ export async function POST() {
     );
 
     if (response.ok) {
+      void response.body?.cancel?.();
       const payload: ValidateResponse = { isValid: true, shouldLogout: false };
       return NextResponse.json(payload, { headers: { 'Cache-Control': 'no-store' } });
     }
 
     const { code, detail } = await parseUpstreamError(response);
     if (response.status === GLOBAL_BAN_STATUS && code === GLOBAL_BAN_CODE) {
+      const revocationKey = getSessionRevocationKey(session);
+      if (revocationKey) {
+        revokeAuthSession(revocationKey, getAuthSessionTtlMs());
+      }
       session.destroy();
       const payload: ValidateResponse = {
         isValid: false,
@@ -97,6 +103,10 @@ export async function POST() {
     }
 
     if (response.status >= 400 && response.status < 500) {
+      const revocationKey = getSessionRevocationKey(session);
+      if (revocationKey) {
+        revokeAuthSession(revocationKey, getAuthSessionTtlMs());
+      }
       session.destroy();
       const payload: ValidateResponse = {
         isValid: false,

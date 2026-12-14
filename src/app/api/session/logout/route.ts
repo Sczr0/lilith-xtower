@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-import { getAuthSession, getAuthSessionTtlMs, getSessionRevocationKey } from '@/app/lib/auth/session'
+import {
+  buildCredentialRevocationKey,
+  getAuthSession,
+  getAuthSessionTtlMs,
+  getSessionRevocationKey,
+} from '@/app/lib/auth/session'
 import { logoutBackendToken } from '@/app/lib/auth/phi-session'
-import { revokeAuthSession } from '@/app/lib/auth/sessionRevocation'
+import { revokeAuthSession, revokeCredential } from '@/app/lib/auth/sessionRevocation'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -29,6 +34,9 @@ export async function POST(request: NextRequest) {
     const revocationKey = getSessionRevocationKey(session)
     if (revocationKey) {
       revokeAuthSession(revocationKey, getAuthSessionTtlMs())
+    }
+    if (scope === 'all' && session.credential) {
+      revokeCredential(buildCredentialRevocationKey(session.credential), Date.now(), getAuthSessionTtlMs())
     }
 
     session.destroy()
