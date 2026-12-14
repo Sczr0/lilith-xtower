@@ -55,7 +55,8 @@ export function extractPngTextChunk(pngBuffer: ArrayBuffer, keyword: string): st
   const kwBytes = new TextEncoder().encode(keyword + '\0')
 
   while (offset + 12 <= data.length) {
-    const len = (data[offset]! << 24) | (data[offset + 1]! << 16) | (data[offset + 2]! << 8) | data[offset + 3]!
+    const len = ((data[offset]! << 24) | (data[offset + 1]! << 16) | (data[offset + 2]! << 8) | data[offset + 3]!) >>> 0
+    if (offset + 12 + len > data.length) break
     const type = String.fromCharCode(
       data[offset + 4]!, data[offset + 5]!, data[offset + 6]!, data[offset + 7]!,
     )
@@ -117,14 +118,17 @@ export function injectPngTextChunkSync(pngBuffer: ArrayBuffer, keyword: string, 
 
   // 找到 IDAT 块的位置
   let idatOffset = 8
-  while (idatOffset + 8 <= src.length) {
+  while (idatOffset + 12 <= src.length) {
     const type = String.fromCharCode(
       src[idatOffset + 4]!, src[idatOffset + 5]!,
       src[idatOffset + 6]!, src[idatOffset + 7]!,
     )
     if (type === 'IDAT') break
     if (type === 'IEND') break
-    const len = (src[idatOffset]! << 24) | (src[idatOffset + 1]! << 16) | (src[idatOffset + 2]! << 8) | src[idatOffset + 3]!
+    const len = ((src[idatOffset]! << 24) | (src[idatOffset + 1]! << 16) | (src[idatOffset + 2]! << 8) | src[idatOffset + 3]!) >>> 0
+    if (idatOffset + 12 + len > src.length) {
+      throw new Error('PNG 数据块损坏')
+    }
     idatOffset += 12 + len
   }
 

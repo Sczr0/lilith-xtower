@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Logger } from 'next-axiom';
+const { sharedLog } = vi.hoisted(() => ({
+  sharedLog: { info: vi.fn(), flush: vi.fn().mockResolvedValue(undefined) },
+}));
+
+vi.mock('next-axiom', () => ({
+  // 注意：实现必须用普通函数（`new Logger()` 场景下箭头函数不是构造器）
+  Logger: vi.fn(function () { return sharedLog; }),
+}));
 
 import { POST } from '../route';
 import { allowReport } from '../allowReport';
-
-vi.mock('next-axiom', () => {
-  const log = { info: vi.fn(), flush: vi.fn().mockResolvedValue(undefined) };
-  // 注意：实现必须用普通函数（`new Logger()` 场景下箭头函数不是构造器）
-  return { Logger: vi.fn(function () { return log; }) };
-});
 
 function makeRequest(payload: unknown, extraHeaders: Record<string, string> = {}) {
   return {
@@ -27,11 +28,7 @@ function makeRequest(payload: unknown, extraHeaders: Record<string, string> = {}
 }
 
 function lastLogInfo(): ReturnType<typeof vi.fn> {
-  const loggerMock = vi.mocked(Logger);
-  const instance = loggerMock.mock.results[loggerMock.mock.results.length - 1]?.value as {
-    info: ReturnType<typeof vi.fn>;
-  };
-  return instance.info;
+  return sharedLog.info;
 }
 
 describe('POST /api/report', () => {
@@ -120,6 +117,18 @@ describe('POST /api/report', () => {
       json: async () => ({}),
     } as never);
     expect(res.status).toBe(400);
+  });
+
+  it('超限 IP 在解析 JSON 之前直接返回 204，且不阻塞 flush', async () => {
+    for (let i = 0; i < 60; i += 1) allowReport('203.0.113.250');
+    const jsonSpy = vi.fn(async () => ({ kind: 'error', message: 'boom' }));
+    const res = await POST({
+      headers: new Headers({ 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.250' }),
+      json: jsonSpy,
+    } as never);
+    expect(res.status).toBe(204);
+    expect(jsonSpy).not.toHaveBeenCalled();
+    expect(sharedLog.flush).not.toHaveBeenCalled();
   });
 
   it('异常 payload 不抛错（吞错返回 204）', async () => {

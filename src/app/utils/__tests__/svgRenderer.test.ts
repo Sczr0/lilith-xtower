@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  SVGRenderer,
   embedSvgExternalImagesAsObjectUrls,
   injectSvgStyle,
   injectSvgImageCrossOrigin,
@@ -359,5 +360,228 @@ describe('sanitizeSvgXmlText', () => {
     const out = sanitizeSvgXmlText(svg);
     expect(out.fixed).toBe(0);
     expect(out.text).toBe(svg);
+  });
+});
+
+describe('SVGRenderer resource & font cache cleanup', () => {
+  it('recovers font pack css cache after a failed fetch', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response('@font-face{font-family:"Hybrid";src:url(./a.woff2);}', { status: 200 }),
+      );
+    const appendChildMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('document', {
+      fonts: undefined,
+      querySelector: vi.fn().mockReturnValue(null),
+      createElement: vi.fn(() => ({ setAttribute: vi.fn(), textContent: '' })),
+      head: { appendChild: appendChildMock },
+    });
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString() {
+          return {
+            documentElement: {
+              querySelector: () => ({ textContent: 'bad svg' }),
+            },
+          };
+        }
+      },
+    );
+
+    try {
+      await expect(
+        SVGRenderer.renderToImage('<svg xmlns="http://www.w3.org/2000/svg"></svg>', {
+          fontPackId: 'source-han-sans-saira-hybrid-5446',
+          baseUrl: 'https://example.com',
+        }),
+      ).rejects.toThrow(/Failed to load font pack css/);
+
+      await expect(
+        SVGRenderer.renderToImage('<svg xmlns="http://www.w3.org/2000/svg"></svg>', {
+          fontPackId: 'source-han-sans-saira-hybrid-5446',
+          baseUrl: 'https://example.com',
+        }),
+      ).rejects.toThrow(/Invalid SVG/);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(appendChildMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('revokes embedded image object URLs when renderToImage throws after embedding', async () => {
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }));
+    const createObjectUrlMock = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-image-1');
+    const revokeObjectUrlMock = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('Image', class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    });
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString() {
+          return {
+            documentElement: {
+              querySelector: () => null,
+              getAttribute: () => '100',
+            },
+            querySelectorAll: () => [],
+          };
+        }
+      },
+    );
+    vi.stubGlobal('document', {
+      fonts: undefined,
+      querySelector: vi.fn().mockReturnValue(null),
+      createElement: vi.fn(() => ({ width: 0, height: 0, getContext: () => null })),
+      head: { appendChild: vi.fn() },
+    });
+
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.com/cover.png" /></svg>';
+    try {
+      await expect(
+        SVGRenderer.renderToImage(svg, { embedImages: 'object', embedFonts: 'none' }),
+      ).rejects.toThrow(/Failed to get canvas context/);
+      expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:mock-image-1');
+    } finally {
+      createObjectUrlMock.mockRestore();
+      revokeObjectUrlMock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('replaces prefix-overlapping image URLs in a single pass and emits progress during fetches', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const byte = url.includes('v=2') ? 2 : 1;
+      return new Response(new Uint8Array([byte]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const progressEvents: Array<[number, number]> = [];
+
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg">' +
+      '<image href="https://a.com/x.png" />' +
+      '<image href="https://a.com/x.png?v=2" />' +
+      '</svg>';
+
+    try {
+      const out = await inlineSvgExternalImages(svg, {
+        maxCount: 10,
+        concurrency: 2,
+        onProgress: (done, total) => progressEvents.push([done, total]),
+      });
+
+      expect(out).toContain('href="data:image/png;base64,AQ=="');
+      expect(out).toContain('href="data:image/png;base64,Ag=="');
+      expect(progressEvents).toEqual([
+        [1, 2],
+        [2, 2],
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('parses SVG with DOMParser only once and subsets font faces using binary search + chunked base64 fallback', async () => {
+    const css = [
+      '@font-face{font-family:"Hybrid";src:url(./hit.woff2) format("woff2");unicode-range:U+0041,U+4E00-4E05;}',
+      '@font-face{font-family:"Hybrid";src:url(./miss.woff2) format("woff2");unicode-range:U+9000-9005;}',
+    ].join('');
+    const bigFontBytes = new Uint8Array(20_000).fill(65);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.css')) {
+        return new Response(css, { status: 200, headers: { 'content-type': 'text/css' } });
+      }
+      if (url.endsWith('hit.woff2')) {
+        return new Response(bigFontBytes, { status: 200, headers: { 'content-type': 'font/woff2' } });
+      }
+      return new Response(new Uint8Array([7, 8]), { status: 200, headers: { 'content-type': 'image/png' } });
+    });
+
+    const parseFromStringMock = vi.fn(() => ({
+      documentElement: {
+        querySelector: () => null,
+        getAttribute: () => '100',
+      },
+      querySelectorAll: () => [{ textContent: 'A' }],
+    }));
+
+    vi.stubGlobal('fetch', fetchMock);
+    const createObjSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-obj');
+    const revokeObjSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.stubGlobal('Image', class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    });
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString = parseFromStringMock;
+      },
+    );
+    vi.stubGlobal('document', {
+      fonts: undefined,
+      querySelector: vi.fn().mockReturnValue(null),
+      createElement: vi.fn(() => ({
+        setAttribute: vi.fn(),
+        textContent: '',
+        width: 0,
+        height: 0,
+        getContext: () => null,
+      })),
+      head: { appendChild: vi.fn() },
+    });
+
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg">' +
+      '<text>A</text>' +
+      '<image href="https://cdn-font-test.example.com/cover.png" />' +
+      '</svg>';
+
+    try {
+      await expect(
+        SVGRenderer.renderToImage(svg, {
+          fontPackId: 'source-han-sans-saira-hybrid-5446',
+          baseUrl: 'https://cdn-font-test.example.com',
+          embedFonts: 'data',
+          embedImages: 'object',
+        }),
+      ).rejects.toThrow(/Failed to get canvas context/);
+
+      expect(parseFromStringMock).toHaveBeenCalledTimes(1);
+      const requestedUrls = fetchMock.mock.calls.map(([u]) => String(u));
+      expect(requestedUrls.some((u) => u.endsWith('hit.woff2'))).toBe(true);
+      expect(requestedUrls.some((u) => u.endsWith('miss.woff2'))).toBe(false);
+    } finally {
+      createObjSpy.mockRestore();
+      revokeObjSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

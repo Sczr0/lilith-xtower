@@ -16,7 +16,7 @@ const OPEN_PLATFORM_DOCS_HREF = 'https://lilith.xtower.site/api-docs/';
 
 async function readPayload(response: Response): Promise<unknown> {
   const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/json')) return null;
+  if (!contentType.includes('application/json') && !contentType.includes('+json')) return null;
   return response.json().catch(() => null);
 }
 

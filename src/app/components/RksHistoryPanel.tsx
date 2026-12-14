@@ -41,7 +41,7 @@ function formatTime(isoString: string): string {
 }
 
 // RKS 趋势图组件 (ECharts)
-function RksTrendChart({ items }: { items: RksHistoryItem[] }) {
+const RksTrendChart = React.memo(function RksTrendChart({ items }: { items: RksHistoryItem[] }) {
   const { theme, resolvedTheme } = useTheme();
   const effectiveTheme = (theme === 'system' ? resolvedTheme : theme) as 'light' | 'dark' | undefined;
   const isDark = effectiveTheme === 'dark';
@@ -187,9 +187,9 @@ function RksTrendChart({ items }: { items: RksHistoryItem[] }) {
       />
     </div>
   );
-}
+});
 
-export function RksHistoryPanel({ showTitle = true }: RksHistoryPanelProps) {
+export const RksHistoryPanel = React.memo(function RksHistoryPanel({ showTitle = true }: RksHistoryPanelProps) {
   const { isAuthenticated } = useAuth();
   const [historyData, setHistoryData] = useState<RksHistoryResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -215,6 +215,7 @@ export function RksHistoryPanel({ showTitle = true }: RksHistoryPanelProps) {
       }),
     [items],
   );
+  const trendItems = useMemo(() => changedItems.slice(0, 30), [changedItems]);
   const displayItems = isExpanded ? changedItems.slice(0, loadedCount) : changedItems.slice(0, 5);
   
   // 计算距离上次变化的时间
@@ -345,7 +346,7 @@ export function RksHistoryPanel({ showTitle = true }: RksHistoryPanelProps) {
       <div className="mb-6">
         <div className="text-sm text-gray-600 dark:text-gray-400 mb-2">RKS 趋势</div>
         <div className="bg-gray-50 dark:bg-gray-900/50 rounded-xl p-4">
-          <RksTrendChart items={changedItems.slice(0, 30)} />
+          <RksTrendChart items={trendItems} />
         </div>
       </div>
 
@@ -424,6 +425,6 @@ export function RksHistoryPanel({ showTitle = true }: RksHistoryPanelProps) {
       </div>
     </div>
   );
-}
+});
 
 export default RksHistoryPanel;

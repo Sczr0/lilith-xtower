@@ -236,14 +236,9 @@ function parseUnicodeRangeList(raw: string): UnicodeRange[] {
   return ranges;
 }
 
-function collectSvgUsedCodePoints(svgText: string): Set<number> {
-  // 目的：只嵌入本次导出真正用到的字体子集（unicode-range），避免把整个字体包塞进 data:URL。
+function collectUsedCodePointsFromDoc(svgDoc: Document): Set<number> {
   const used = new Set<number>();
-  if (typeof DOMParser === 'undefined') return used;
   try {
-    const sanitized = sanitizeSvgXmlText(svgText);
-    const parser = new DOMParser();
-    const svgDoc = parser.parseFromString(sanitized.text, 'image/svg+xml');
     const texts = Array.from(svgDoc.querySelectorAll('text'));
     for (const el of texts) {
       const t = el.textContent ?? '';
@@ -258,6 +253,19 @@ function collectSvgUsedCodePoints(svgText: string): Set<number> {
   return used;
 }
 
+function collectSvgUsedCodePoints(svgText: string): Set<number> {
+  // 目的：只嵌入本次导出真正用到的字体子集（unicode-range），避免把整个字体包塞进 data:URL。
+  if (typeof DOMParser === 'undefined') return new Set<number>();
+  try {
+    const sanitized = sanitizeSvgXmlText(svgText);
+    const parser = new DOMParser();
+    const svgDoc = parser.parseFromString(sanitized.text, 'image/svg+xml');
+    return collectUsedCodePointsFromDoc(svgDoc);
+  } catch {
+    return new Set<number>();
+  }
+}
+
 function cssFontMimeTypeFromUrl(url: string, contentType: string | null): string {
   const lower = url.toLowerCase();
   if (contentType && /^font\//i.test(contentType)) return contentType.split(';')[0]!;
@@ -270,38 +278,84 @@ function cssFontMimeTypeFromUrl(url: string, contentType: string | null): string
   return 'application/octet-stream';
 }
 
-function extractFontFaceBlocks(cssText: string): string[] {
-  // result.css 是 minify 的多个 @font-face{...} 拼接，简单正则即可拆分
-  return cssText.match(/@font-face\s*{[^}]*}/g) ?? [];
+type ParsedFontFaceBlock = { block: string; ranges: UnicodeRange[] };
+
+const MAX_PARSED_FONT_CSS_CACHE = 8;
+const parsedFontFaceCache = new Map<string, ParsedFontFaceBlock[]>();
+
+function mergeUnicodeRanges(ranges: UnicodeRange[]): UnicodeRange[] {
+  if (ranges.length <= 1) return ranges;
+  const sorted = ranges.slice().sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: UnicodeRange[] = [sorted[0]!];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const cur = sorted[i]!;
+    const last = merged[merged.length - 1]!;
+    if (cur.start <= last.end + 1) {
+      if (cur.end > last.end) last.end = cur.end;
+    } else {
+      merged.push({ start: cur.start, end: cur.end });
+    }
+  }
+  return merged;
 }
 
-function pickFontFaceBlocksForCodePoints(fontFaceBlocks: string[], usedCodePoints: Set<number>): string[] {
-  if (fontFaceBlocks.length === 0) return [];
-  // 若 SVG 没有文字，仍然返回空（避免无意义地塞字体）
-  if (usedCodePoints.size === 0) return [];
+function hasCodePointInSortedRanges(ranges: UnicodeRange[], cp: number): boolean {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const r = ranges[mid]!;
+    if (cp < r.start) {
+      hi = mid - 1;
+    } else if (cp > r.end) {
+      lo = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getParsedFontFaceBlocks(cssText: string): ParsedFontFaceBlock[] {
+  const cached = parsedFontFaceCache.get(cssText);
+  if (cached) return cached;
+
+  // result.css 是 minify 的多个 @font-face{...} 拼接，简单正则即可拆分
+  const rawBlocks = cssText.match(/@font-face\s*{[^}]*}/g) ?? [];
+  const parsed: ParsedFontFaceBlock[] = [];
+  for (const block of rawBlocks) {
+    const m = /unicode-range\s*:\s*([^;]+)\s*;/i.exec(block);
+    // 没有 unicode-range 的规则：保守起见跳过（否则可能把整套字体塞进去）
+    if (!m) continue;
+    const ranges = mergeUnicodeRanges(parseUnicodeRangeList(m[1] ?? ''));
+    if (ranges.length === 0) continue;
+    parsed.push({ block, ranges });
+  }
+
+  if (parsedFontFaceCache.size >= MAX_PARSED_FONT_CSS_CACHE) {
+    const oldestKey = parsedFontFaceCache.keys().next().value;
+    if (oldestKey !== undefined) parsedFontFaceCache.delete(oldestKey);
+  }
+  parsedFontFaceCache.set(cssText, parsed);
+  return parsed;
+}
+
+function pickFontFaceBlocksForCodePoints(
+  parsedBlocks: ParsedFontFaceBlock[],
+  usedCodePoints: Set<number>,
+): string[] {
+  if (parsedBlocks.length === 0 || usedCodePoints.size === 0) return [];
 
   const used = Array.from(usedCodePoints.values());
   const picked: string[] = [];
 
-  for (const block of fontFaceBlocks) {
-    const m = /unicode-range\s*:\s*([^;]+)\s*;/i.exec(block);
-    // 没有 unicode-range 的规则：保守起见跳过（否则可能把整套字体塞进去）
-    if (!m) continue;
-    const ranges = parseUnicodeRangeList(m[1] ?? '');
-    if (ranges.length === 0) continue;
-
-    let hit = false;
+  for (const { block, ranges } of parsedBlocks) {
     for (const cp of used) {
-      for (const r of ranges) {
-        if (cp >= r.start && cp <= r.end) {
-          hit = true;
-          break;
-        }
+      if (hasCodePointInSortedRanges(ranges, cp)) {
+        picked.push(block);
+        break;
       }
-      if (hit) break;
     }
-
-    if (hit) picked.push(block);
   }
 
   return picked;
@@ -361,7 +415,10 @@ async function getFontPackCss(
           if (!res.ok) throw new Error(`Failed to load font pack css from env: ${res.status} ${cssUrl}`);
           const text = await res.text();
           return rewriteCssRelativeUrls(text, dirUrl);
-        })();
+        })().catch((err) => {
+          delete cachedFontPackCss[cacheKey];
+          throw err;
+        });
       }
       const css = await cachedFontPackCss[cacheKey]!;
       const detectedFamily = extractFontFamilyFromCss(css);
@@ -402,7 +459,10 @@ async function getFontPackCss(
       if (!res.ok) throw new Error(`Failed to load font pack css: ${res.status} ${cssUrl}`);
       const text = await res.text();
       return rewriteCssRelativeUrls(text, dirUrl);
-    })();
+    })().catch((err) => {
+      delete cachedFontPackCss[cacheKey];
+      throw err;
+    });
   }
 
   const css = await cachedFontPackCss[cacheKey]!;
@@ -414,27 +474,13 @@ function cssStringLiteral(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function collectSvgTextSample(svgText: string, maxUniqueChars = 600): string {
-  if (typeof DOMParser === 'undefined') return '';
-  try {
-    const sanitized = sanitizeSvgXmlText(svgText);
-    const parser = new DOMParser();
-    const svgDoc = parser.parseFromString(sanitized.text, 'image/svg+xml');
-    const texts = Array.from(svgDoc.querySelectorAll('text'));
-    const set = new Set<string>();
-    for (const el of texts) {
-      const t = el.textContent ?? '';
-      for (const ch of t) {
-        if (!ch.trim()) continue;
-        set.add(ch);
-        if (set.size >= maxUniqueChars) break;
-      }
-      if (set.size >= maxUniqueChars) break;
-    }
-    return Array.from(set).join('');
-  } catch {
-    return '';
+function sampleTextFromCodePoints(usedCodePoints: Set<number>, maxUniqueChars = 600): string {
+  const chars: string[] = [];
+  for (const cp of usedCodePoints) {
+    chars.push(String.fromCodePoint(cp));
+    if (chars.length >= maxUniqueChars) break;
   }
+  return chars.join('');
 }
 
 async function ensureFontPackInjectedToDocument(
@@ -455,7 +501,10 @@ async function ensureFontPackInjectedToDocument(
       style.textContent = css;
       document.head.appendChild(style);
       dlog(options, 'fontPack injected into document', { packId });
-    })();
+    })().catch((err) => {
+      delete cachedFontPackInjected[cacheKey];
+      throw err;
+    });
   }
 
   await cachedFontPackInjected[cacheKey]!;
@@ -468,13 +517,14 @@ async function buildEmbeddedFontCssForSvg(
   baseUrl: string | undefined,
   options: { debug?: boolean; debugTag?: string } | undefined,
   maxFiles: number,
+  precomputedCodePoints?: Set<number>,
 ): Promise<{ css: string; embeddedFiles: number }> {
   // 目的：把字体包的 @font-face 规则与字体文件内联到 SVG，确保 blob/data URL 渲染时字体也能生效。
   const { css } = await getFontPackCss(packId, baseUrl, options);
 
-  const blocks = extractFontFaceBlocks(css);
-  const used = collectSvgUsedCodePoints(svgText);
-  const picked = pickFontFaceBlocksForCodePoints(blocks, used);
+  const parsedBlocks = getParsedFontFaceBlocks(css);
+  const used = precomputedCodePoints ?? collectSvgUsedCodePoints(svgText);
+  const picked = pickFontFaceBlocksForCodePoints(parsedBlocks, used);
   if (picked.length === 0) return { css: '', embeddedFiles: 0 };
 
   const urls = Array.from(new Set(picked.flatMap(extractCssUrls)));
@@ -562,11 +612,12 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   }
 
   const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!);
+  const chunkSize = 8192;
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }
 
 type SvgImageRef = {
@@ -785,6 +836,19 @@ function collectSvgImageUrlsForPreload(svgText: string): string[] {
   return urls;
 }
 
+function replaceSvgImageHrefsSinglePass(svgText: string, replaceMap: Map<string, string>): string {
+  if (replaceMap.size === 0) return svgText;
+  return svgText.replace(/<image\b[^>]*>/gi, (tag) =>
+    tag.replace(
+      /(\b(?:href|xlink:href)\s*=\s*)(["'])([^"']+)\2/gi,
+      (full, prefix: string, quote: string, rawUrl: string) => {
+        const replacement = replaceMap.get(rawUrl);
+        return replacement ? `${prefix}${quote}${replacement}${quote}` : full;
+      },
+    ),
+  );
+}
+
 export async function inlineSvgExternalImages(
   svgText: string,
   options: {
@@ -825,20 +889,11 @@ export async function inlineSvgExternalImages(
   }
 
   const cache = new Map<string, string | null>(); // fetchUrl -> dataURL | null(失败)
-  let done = 0;
-  const total = refs.length;
-
-  const replaceUrl = (input: string, from: string, to: string) =>
-    input.replace(
-      new RegExp(
-        `(\\b(?:href|xlink:href)\\s*=\\s*["'])${escapeRegExp(from)}(["'])`,
-        'g',
-      ),
-      `$1${to}$2`,
-    );
 
   // 并发抓取所有外链图片并写入 cache，避免逐个 fetch 导致耗时过长（并发会让导出更稳定）
   const uniqueFetchUrls = Array.from(new Set(refs.map((r) => r.fetchUrl)));
+  const fetchTotal = uniqueFetchUrls.length;
+  let fetchDone = 0;
   const concurrency = Math.max(1, Math.min(16, Math.floor(options.concurrency ?? 6)));
   const fetchQueue = uniqueFetchUrls.slice();
   const fetchWorkers = Array.from(
@@ -852,6 +907,7 @@ export async function inlineSvgExternalImages(
         try {
           const fetchStart = nowMs();
           const res = await fetchImageResponseWithFallback(fetchUrl, options);
+          if (!res.ok) throw new Error(`抓取图片失败：${res.status} ${fetchUrl}`);
           dlog(options, 'fetch ok', { status: res.status, ms: Math.round(nowMs() - fetchStart) });
           const contentType = guessImageMimeTypeFromUrl(fetchUrl, res.headers.get('content-type'));
           const buf = await res.arrayBuffer();
@@ -861,59 +917,32 @@ export async function inlineSvgExternalImages(
           const message = e instanceof Error ? e.message : String(e);
           dlog(options, 'inline fetch failed, skip', { fetchUrl, message });
           cache.set(fetchUrl, null);
+        } finally {
+          fetchDone += 1;
+          options.onProgress?.(fetchDone, fetchTotal);
         }
       }
     },
   );
   await Promise.all(fetchWorkers);
 
-  let out = svgText;
-
-  // 关键：按 URL 长度降序排列，优先替换长 URL。
-  // 避免短 URL 是长 URL 的前缀/子串时，先替换短 URL 导致长 URL 被破坏（例如变成 "data:...?param=val"），
-  // 进而导致 XML 解析错误（如 "xmlParseEntityRef: no name"，因为破坏后的 URL 可能包含裸露的 '&'）。
-  const sortedRefs = refs.slice().sort((a, b) => b.originalUrl.length - a.originalUrl.length);
-
-  for (const { originalUrl, fetchUrl } of sortedRefs) {
+  const replaceMap = new Map<string, string>();
+  for (const { originalUrl, fetchUrl } of refs) {
     dgroup(options, `inline:image:${originalUrl}`, () => {
       dlog(options, 'fetchUrl =', fetchUrl);
       dlog(options, 'fetchInit =', getFetchInitForUrl(fetchUrl));
-      try {
-        const occurrences = out.split(originalUrl).length - 1;
-        dlog(options, 'occurrences(before) =', occurrences);
-      } catch {}
     });
-    if (!cache.has(fetchUrl)) {
-      try {
-      const fetchStart = nowMs();
-      const res = await fetchImageResponseWithFallback(fetchUrl, options);
-      if (!res.ok) throw new Error(`抓取图片失败：${res.status} ${fetchUrl}`);
-      dlog(options, 'fetch ok', { status: res.status, ms: Math.round(nowMs() - fetchStart) });
-      const contentType = guessImageMimeTypeFromUrl(fetchUrl, res.headers.get('content-type'));
-      dlog(options, 'content-type =', contentType);
-      const buf = await res.arrayBuffer();
-      dlog(options, 'arrayBuffer.byteLength =', buf.byteLength);
-      const b64 = arrayBufferToBase64(buf);
-      dlog(options, 'base64.length =', b64.length);
-      cache.set(fetchUrl, `data:${contentType};base64,${b64}`);
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        dlog(options, 'inline fetch failed (late), skip', { fetchUrl, message });
-        cache.set(fetchUrl, null);
-      }
-    }
 
     const dataUrl = cache.get(fetchUrl);
     if (dataUrl) {
-      out = replaceUrl(out, originalUrl, dataUrl);
+      replaceMap.set(originalUrl, dataUrl);
       dlog(options, 'replaced -> data url prefix =', dataUrl.slice(0, 48));
     } else {
       dlog(options, 'skip replace (fetch failed)', { originalUrl, fetchUrl });
     }
-
-    done += 1;
-    options.onProgress?.(done, total);
   }
+
+  const out = replaceSvgImageHrefsSinglePass(svgText, replaceMap);
 
   dlog(options, 'inlineSvgExternalImages:done', {
     images: refs.length,
@@ -985,12 +1014,6 @@ export async function embedSvgExternalImagesAsObjectUrls(
     }
   };
 
-  const replaceAll = (input: string, from: string, to: string) =>
-    input.replace(
-      new RegExp(`(\\b(?:href|xlink:href)\\s*=\\s*["'])${escapeRegExp(from)}(["'])`, 'g'),
-      `$1${to}$2`,
-    );
-
   // 简单并发池
   const queue = refs.slice();
   const workers = Array.from({ length: concurrency }, async () => {
@@ -1044,17 +1067,7 @@ export async function embedSvgExternalImagesAsObjectUrls(
 
   try {
     await Promise.all(workers);
-    let out = svgText;
-
-    // 关键：按 URL 长度降序排列，优先替换长 URL。
-    // 并发 fetch 完成顺序不确定，若直接遍历 Map，可能先替换短 URL 导致长 URL 被破坏。
-    const replacements = Array.from(blobByOriginalUrl.entries()).sort(
-      (a, b) => b[0].length - a[0].length,
-    );
-
-    for (const [from, to] of replacements) {
-      out = replaceAll(out, from, to);
-    }
+    const out = replaceSvgImageHrefsSinglePass(svgText, blobByOriginalUrl);
     dlog(options, 'embedSvgExternalImagesAsObjectUrls:done', {
       images: refs.length,
       ms: Math.round(nowMs() - start),
@@ -1262,11 +1275,10 @@ export class SVGRenderer {
     onProgress?.({ stage: 'loading-fonts', progress: 0 });
     await this.loadFonts();
 
-    let exportFontFamily: string | undefined;
+    let injectedFamily: string | undefined;
     if (fontPackId) {
       const injected = await ensureFontPackInjectedToDocument(fontPackId, baseUrl, debugOptions);
-      exportFontFamily = fontFamily ?? injected.family;
-      await preloadDocumentFont(exportFontFamily, collectSvgTextSample(svgText), debugOptions);
+      injectedFamily = injected.family;
     }
 
     const sanitized = sanitizeSvgXmlText(svgText);
@@ -1274,11 +1286,38 @@ export class SVGRenderer {
       dlog(debugOptions, 'sanitized invalid xml entities', { fixed: sanitized.fixed });
     }
 
+    // 在图片/字体内联（可能膨胀至十余 MB）之前仅解析一次原始 SVG：
+    // 既校验语法、提取宽高兜底，也顺带采集文本码点给字体预加载与子集化复用。
+    const parser = new DOMParser();
+    const initialSvgDoc = parser.parseFromString(sanitized.text, 'image/svg+xml');
+    const initialSvgElement = initialSvgDoc.documentElement;
+    const parserError = initialSvgElement.querySelector('parsererror');
+    if (parserError) {
+      throw new Error('Invalid SVG: ' + parserError.textContent);
+    }
+
+    const parsedDimensions = parseSvgDimensions(sanitized.text);
+    const width = parsedDimensions?.width ?? parseFloat(initialSvgElement.getAttribute('width') || '800');
+    const height = parsedDimensions?.height ?? parseFloat(initialSvgElement.getAttribute('height') || '600');
+    const usedCodePoints = fontPackId ? collectUsedCodePointsFromDoc(initialSvgDoc) : undefined;
+
+    let exportFontFamily: string | undefined;
+    if (fontPackId) {
+      exportFontFamily = fontFamily ?? injectedFamily;
+      await preloadDocumentFont(
+        exportFontFamily!,
+        usedCodePoints ? sampleTextFromCodePoints(usedCodePoints) : '',
+        debugOptions,
+      );
+    }
+
     let normalizedSvgText = sanitized.text;
     // 兼容：旧参数 inlineImages 默认走 data 内联
     const effectiveEmbed = inlineImages ? 'data' : embedImages;
     dlog(debugOptions, 'effectiveEmbed =', effectiveEmbed);
 
+    let revokeObjectUrls: (() => void) | null = null;
+    try {
     if (effectiveEmbed === 'data') {
       onProgress?.({ stage: 'fetching-images', progress: 10 });
       normalizedSvgText = await inlineSvgExternalImages(normalizedSvgText, {
@@ -1312,21 +1351,25 @@ export class SVGRenderer {
         },
       });
       normalizedSvgText = embedded.svgText;
+      revokeObjectUrls = embedded.revoke;
 
       // 关键：外链图若被替换为 blob: URL，部分浏览器会在主 SVG onload 后子资源仍未就绪，导致导出缺图。
       // 这里主动预解码这些 blob: 图片，以提高首次导出的稳定性。
       await preloadObjectUrls(embedded.objectUrls, debugOptions, embedImageConcurrency);
-
-      // 将 revoke 绑定到当前渲染周期：在渲染完成后释放 object URL
-      // eslint-disable-next-line no-var
-      var revokeObjectUrls: (() => void) | null = embedded.revoke;
     }
 
     onProgress?.({ stage: 'rendering', progress: 30 });
 
     if (fontPackId && effectiveEmbedFonts === 'data') {
       try {
-        const embedded = await buildEmbeddedFontCssForSvg(svgText, fontPackId, baseUrl, debugOptions, embedFontMaxFiles);
+        const embedded = await buildEmbeddedFontCssForSvg(
+          sanitized.text,
+          fontPackId,
+          baseUrl,
+          debugOptions,
+          embedFontMaxFiles,
+          usedCodePoints,
+        );
         if (embedded.embeddedFiles > 0 && embedded.css) {
           normalizedSvgText = injectSvgStyle(normalizedSvgText, embedded.css);
           dlog(debugOptions, 'fontPack embedded into svg', { files: embedded.embeddedFiles });
@@ -1346,18 +1389,6 @@ export class SVGRenderer {
       dlog(debugOptions, 'font override injected', { exportFontFamily });
     }
 
-    const parser = new DOMParser();
-    const svgDoc = parser.parseFromString(normalizedSvgText, 'image/svg+xml');
-    const svgElement = svgDoc.documentElement;
-
-    const parserError = svgElement.querySelector('parsererror');
-    if (parserError) {
-      throw new Error('Invalid SVG: ' + parserError.textContent);
-    }
-
-    const parsedDimensions = parseSvgDimensions(svgText);
-    const width = parsedDimensions?.width ?? parseFloat(svgElement.getAttribute('width') || '800');
-    const height = parsedDimensions?.height ?? parseFloat(svgElement.getAttribute('height') || '600');
     dlog(debugOptions, 'dimensions', { parsedDimensions, width, height, canvasScale: scale });
 
     const canvas = document.createElement('canvas');
@@ -1509,9 +1540,10 @@ export class SVGRenderer {
       return resultBlob;
     } finally {
       URL.revokeObjectURL(url);
+    }
+    } finally {
       try {
-        // @ts-expect-error - revokeObjectUrls 仅在 embedImages='object' 场景存在
-        if (typeof revokeObjectUrls === 'function') revokeObjectUrls();
+        revokeObjectUrls?.();
       } catch {}
     }
   }

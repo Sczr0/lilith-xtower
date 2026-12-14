@@ -30,24 +30,34 @@ type RequestState = {
 const INITIAL_REQUEST_STATE: RequestState = { loading: false, error: null };
 
 async function requestJson(url: string, init?: RequestInit): Promise<ApiRequestResult> {
-  const response = await fetch(url, {
-    cache: 'no-store',
-    ...init,
-    headers: {
-      Accept: 'application/json, application/problem+json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  });
+  try {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      ...init,
+      headers: {
+        Accept: 'application/json, application/problem+json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...init?.headers,
+      },
+    });
 
-  const contentType = response.headers.get('content-type') ?? '';
-  const payload = contentType.includes('application/json') ? await response.json().catch(() => null) : null;
+    const contentType = response.headers.get('content-type') ?? '';
+    const isJson = contentType.includes('application/json') || contentType.includes('+json');
+    const payload = isJson ? await response.json().catch(() => null) : null;
 
-  return {
-    ok: response.ok,
-    status: response.status,
-    payload,
-  };
+    return {
+      ok: response.ok,
+      status: response.status,
+      payload,
+    };
+  } catch (error) {
+    const message = error instanceof Error && error.message ? error.message : '网络请求失败，请稍后重试。';
+    return {
+      ok: false,
+      status: 0,
+      payload: { title: message, detail: message },
+    };
+  }
 }
 
 function formatUnixSeconds(value: number | null): string {
@@ -177,77 +187,85 @@ export function OpenPlatformApiKeysPanel() {
     setCreateState({ loading: true, error: null });
     setIssued(null);
 
-    const body: Record<string, unknown> = {
-      name: normalizedName,
-      environment,
-      scopes,
-    };
+    try {
+      const body: Record<string, unknown> = {
+        name: normalizedName,
+        environment,
+        scopes,
+      };
 
-    if (expiresAt !== null) {
-      body.expiresAt = expiresAt;
+      if (expiresAt !== null) {
+        body.expiresAt = expiresAt;
+      }
+
+      const result = await requestJson('/api/developer/api-keys', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+
+      if (result.status === 401) {
+        setIsUnauthenticated(true);
+        setCreateState({ loading: false, error: '请先完成 GitHub 登录后再创建 API Key。' });
+        return;
+      }
+
+      if (!result.ok) {
+        const message = extractProblemMessage(result.payload) ?? `创建 API Key 失败（${result.status}）`;
+        setCreateState({ loading: false, error: message });
+        return;
+      }
+
+      const issuedData = parseApiKeyIssueResponse(result.payload);
+      if (!issuedData) {
+        setCreateState({ loading: false, error: '创建接口响应格式不正确。' });
+        return;
+      }
+
+      setCreateState({ loading: false, error: null });
+      setIssued(issuedData);
+      setName('');
+      setExpiresAtInput('');
+      setShowCreateForm(false);
+      await refreshKeys();
+    } catch {
+      setCreateState({ loading: false, error: '创建 API Key 失败，请稍后重试。' });
     }
-
-    const result = await requestJson('/api/developer/api-keys', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
-
-    if (result.status === 401) {
-      setIsUnauthenticated(true);
-      setCreateState({ loading: false, error: '请先完成 GitHub 登录后再创建 API Key。' });
-      return;
-    }
-
-    if (!result.ok) {
-      const message = extractProblemMessage(result.payload) ?? `创建 API Key 失败（${result.status}）`;
-      setCreateState({ loading: false, error: message });
-      return;
-    }
-
-    const issuedData = parseApiKeyIssueResponse(result.payload);
-    if (!issuedData) {
-      setCreateState({ loading: false, error: '创建接口响应格式不正确。' });
-      return;
-    }
-
-    setCreateState({ loading: false, error: null });
-    setIssued(issuedData);
-    setName('');
-    setExpiresAtInput('');
-    setShowCreateForm(false);
-    await refreshKeys();
   };
 
   const handleRotate = async (keyId: string) => {
     setOperationState({ keyId, action: 'rotate', error: null });
     setIssued(null);
 
-    const result = await requestJson(`/api/developer/api-keys/${encodeURIComponent(keyId)}/rotate`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
+    try {
+      const result = await requestJson(`/api/developer/api-keys/${encodeURIComponent(keyId)}/rotate`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
 
-    if (result.status === 401) {
-      setIsUnauthenticated(true);
-      setOperationState({ keyId: null, action: null, error: '请先完成 GitHub 登录后再轮换。' });
-      return;
+      if (result.status === 401) {
+        setIsUnauthenticated(true);
+        setOperationState({ keyId: null, action: null, error: '请先完成 GitHub 登录后再轮换。' });
+        return;
+      }
+
+      if (!result.ok) {
+        const message = extractProblemMessage(result.payload) ?? `轮换 API Key 失败（${result.status}）`;
+        setOperationState({ keyId: null, action: null, error: message });
+        return;
+      }
+
+      const issuedData = parseApiKeyIssueResponse(result.payload);
+      if (!issuedData) {
+        setOperationState({ keyId: null, action: null, error: '轮换接口响应格式不正确。' });
+        return;
+      }
+
+      setOperationState({ keyId: null, action: null, error: null });
+      setIssued(issuedData);
+      await refreshKeys();
+    } catch {
+      setOperationState({ keyId: null, action: null, error: '轮换 API Key 失败，请稍后重试。' });
     }
-
-    if (!result.ok) {
-      const message = extractProblemMessage(result.payload) ?? `轮换 API Key 失败（${result.status}）`;
-      setOperationState({ keyId: null, action: null, error: message });
-      return;
-    }
-
-    const issuedData = parseApiKeyIssueResponse(result.payload);
-    if (!issuedData) {
-      setOperationState({ keyId: null, action: null, error: '轮换接口响应格式不正确。' });
-      return;
-    }
-
-    setOperationState({ keyId: null, action: null, error: null });
-    setIssued(issuedData);
-    await refreshKeys();
   };
 
   const handleRevoke = async (keyId: string, keyName: string) => {
@@ -259,26 +277,30 @@ export function OpenPlatformApiKeysPanel() {
 
     setOperationState({ keyId, action: 'revoke', error: null });
 
-    const body = reason ? { reason } : {};
-    const result = await requestJson(`/api/developer/api-keys/${encodeURIComponent(keyId)}/revoke`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    try {
+      const body = reason ? { reason } : {};
+      const result = await requestJson(`/api/developer/api-keys/${encodeURIComponent(keyId)}/revoke`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
 
-    if (result.status === 401) {
-      setIsUnauthenticated(true);
-      setOperationState({ keyId: null, action: null, error: '请先完成 GitHub 登录后再撤销。' });
-      return;
+      if (result.status === 401) {
+        setIsUnauthenticated(true);
+        setOperationState({ keyId: null, action: null, error: '请先完成 GitHub 登录后再撤销。' });
+        return;
+      }
+
+      if (!result.ok) {
+        const message = extractProblemMessage(result.payload) ?? `撤销 API Key 失败（${result.status}）`;
+        setOperationState({ keyId: null, action: null, error: message });
+        return;
+      }
+
+      setOperationState({ keyId: null, action: null, error: null });
+      await refreshKeys();
+    } catch {
+      setOperationState({ keyId: null, action: null, error: '撤销 API Key 失败，请稍后重试。' });
     }
-
-    if (!result.ok) {
-      const message = extractProblemMessage(result.payload) ?? `撤销 API Key 失败（${result.status}）`;
-      setOperationState({ keyId: null, action: null, error: message });
-      return;
-    }
-
-    setOperationState({ keyId: null, action: null, error: null });
-    await refreshKeys();
   };
 
   return (

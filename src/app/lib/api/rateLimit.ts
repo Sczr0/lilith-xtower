@@ -11,6 +11,7 @@ import type { NextRequest } from 'next/server';
 
 const SWEEP_INTERVAL = 256;
 const SWEEP_MAX_WINDOW_MS = 60 * 60 * 1000; // 清扫兜底：超过该窗口的桶视为可回收
+const MAX_BUCKETS = 10_000; // 防止伪造随机 key 撑爆单机内存
 
 type Bucket = { windowMs: number; timestamps: number[] };
 
@@ -31,6 +32,14 @@ export function slidingWindowAllow(
     // 仍然修剪过期时间戳，避免桶无限膨胀
     if (next.length !== timestamps.length) buckets.set(key, { windowMs, timestamps: next });
     return false;
+  }
+
+  if (!bucket && buckets.size >= MAX_BUCKETS) {
+    sweepExpired(now);
+    if (buckets.size >= MAX_BUCKETS) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey !== undefined) buckets.delete(oldestKey);
+    }
   }
 
   next.push(now);
@@ -59,9 +68,46 @@ function sweepExpired(now: number): void {
   }
 }
 
+function isValidIpv4(ip: string): boolean {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!v4) return false;
+  return v4.slice(1).every((part) => Number(part) <= 255);
+}
+
+function isValidIpv6(ip: string): boolean {
+  if (!ip.includes(':')) return false;
+  // 处理末尾嵌入 IPv4 的混合写法（如 ::ffff:203.0.113.1）
+  let normalized = ip;
+  const lastColon = ip.lastIndexOf(':');
+  const tail = ip.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    if (!isValidIpv4(tail)) return false;
+    normalized = `${ip.slice(0, lastColon + 1)}0:0`;
+  }
+
+  const parts = normalized.split('::');
+  if (parts.length > 2) return false; // 最多允许一个 ::
+
+  const parseGroups = (segment: string): string[] | null => {
+    if (!segment) return [];
+    const groups = segment.split(':');
+    for (const g of groups) {
+      if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    }
+    return groups;
+  };
+
+  const left = parseGroups(parts[0] ?? '');
+  const right = parts.length === 2 ? parseGroups(parts[1] ?? '') : [];
+  if (!left || !right) return false;
+
+  const totalGroups = left.length + right.length;
+  return parts.length === 2 ? totalGroups < 8 : totalGroups === 8;
+}
+
 /**
  * 判断 IP 是否为可公网路由地址（用于从 XFF 中跳过私有/回环跳数）。
- * 覆盖常见 v4 私有段与 v6 回环/ULA/link-local；解析不了的格式按不可路由处理。
+ * 覆盖常见 v4 私有段与 v6 回环/ULA/link-local/组播；解析不了的格式按不可路由处理。
  */
 export function isPubliclyRoutableIp(ip: string): boolean {
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
@@ -78,11 +124,12 @@ export function isPubliclyRoutableIp(ip: string): boolean {
   }
 
   const lower = ip.toLowerCase();
-  if (!lower.includes(':')) return false; // 非 v4 且无冒号 → 无法解析，按不可路由处理
+  if (!isValidIpv6(lower)) return false;
   if (lower === '::' || lower === '::1') return false;
   if (lower.startsWith('::ffff:')) return isPubliclyRoutableIp(lower.slice('::ffff:'.length)); // v4-mapped
   if (lower.startsWith('fc') || lower.startsWith('fd')) return false; // ULA fc00::/7
   if (/^fe[89ab]/.test(lower)) return false; // link-local fe80::/10
+  if (lower.startsWith('ff')) return false; // multicast ff00::/8
   return true;
 }
 

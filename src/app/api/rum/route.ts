@@ -11,9 +11,10 @@ const ALLOWED_NAMES = new Set(["LCP", "CLS", "INP", "TTFB", "FCP", "FID"]);
 const RUM_RATE_LIMIT = 60;
 const RUM_RATE_WINDOW_MS = 60_000;
 
-export async function POST(req: NextRequest) {
-  const log = new Logger();
+// 模块级单实例 Logger，保留 next-axiom 内置 1s 批处理聚合，避免每请求建连接 + 定时器
+const logger = new Logger();
 
+export async function POST(req: NextRequest) {
   // 限流先于一切解析：超限直接 204，保持 sendBeacon 快速返回语义
   if (!slidingWindowAllow(`rum:${resolveClientIp(req)}`, RUM_RATE_LIMIT, RUM_RATE_WINDOW_MS)) {
     return new Response(null, { status: 204 });
@@ -77,15 +78,11 @@ export async function POST(req: NextRequest) {
       const region = req.headers.get("x-vercel-ip-region") || undefined;
       const city = req.headers.get("x-vercel-ip-city") || undefined;
       
-      log.info("web-vitals", {
+      logger.info("web-vitals", {
         ...cleaned,
         ua,
         geo: { country, region, city }
       });
-      
-      // 不阻塞响应：Node 常驻进程由 Axiom SDK 自身批量发送；
-      // 若在此 await，上游外呼延迟会直接计入响应时间（sendBeacon 场景毫无收益）。
-      void log.flush().catch((e) => console.error("Axiom logging error:", e));
     } catch (e) {
       console.error("Axiom logging error:", e);
     }

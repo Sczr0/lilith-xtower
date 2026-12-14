@@ -44,11 +44,22 @@ export function BnImageGenerator({
   // ── 渲染状态（公共管线）──
   const { renderSvgToPng, startLoading, clear: clearRender, renderState, renderProgress, watermarkStatus } =
     useSvgToWatermarkedPng({ debug: debugExport, debugTag: 'BestNExport' });
+  const isRendering = renderState === 'loading-svg' || renderState === 'rendering';
+  const isBusy = isLoading || isRendering;
   const [pngUrl, setPngUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // 保存 PNG Blob 用于下载
   const pngBlobRef = useRef<Blob | null>(null);
+  const mountedRef = useRef(true);
+  const renderSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 清理 blob URL
   useEffect(() => {
@@ -58,6 +69,7 @@ export function BnImageGenerator({
   }, [pngUrl]);
 
   const handleGenerate = async () => {
+    if (isBusy) return;
     if (!isAuthenticated) {
       setError('请先登录后再生成图片。');
       return;
@@ -69,6 +81,7 @@ export function BnImageGenerator({
       return;
     }
 
+    const seq = ++renderSeqRef.current;
     setError(null);
     // 释放旧预览 URL
     if (pngUrl) URL.revokeObjectURL(pngUrl);
@@ -86,6 +99,7 @@ export function BnImageGenerator({
 
       // ── 2. 渲染 SVG → 带水印的 PNG（公共管线）──
       const pngBlob = await renderSvgToPng(svgText);
+      if (!mountedRef.current || seq !== renderSeqRef.current) return;
       pngBlobRef.current = pngBlob;
       setGeneratedN(parsed);
 
@@ -93,6 +107,7 @@ export function BnImageGenerator({
       const url = URL.createObjectURL(pngBlob);
       setPngUrl(url);
     } catch (err) {
+      if (!mountedRef.current || seq !== renderSeqRef.current) return;
       const message = err instanceof Error ? err.message : '生成失败';
       setError(message);
     }
@@ -165,11 +180,11 @@ export function BnImageGenerator({
         </div>
         <div className="flex items-end">
           <button
-            disabled={isLoading}
+            disabled={isBusy}
             onClick={handleGenerate}
             className="w-full inline-flex items-center justify-center rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white font-medium px-4 py-2 transition-colors"
           >
-            {isLoading ? <LoadingSpinner size="sm" text="生成中..." /> : '生成图片'}
+            {isBusy ? <LoadingSpinner size="sm" text="生成中..." /> : '生成图片'}
           </button>
         </div>
       </div>

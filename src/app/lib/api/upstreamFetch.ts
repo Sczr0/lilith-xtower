@@ -24,16 +24,11 @@ export async function upstreamFetch(
   options: { timeoutMs?: number } = {},
 ): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+  // 使用 AbortSignal.timeout 让超时贯穿响应体读取全过程（避免仅覆盖到响应头就 clearTimeout）
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = init.signal
-    ? AbortSignal.any([init.signal, controller.signal])
-    : controller.signal;
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal;
 
-  try {
-    return await fetch(input, { ...init, signal });
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetch(input, { ...init, signal });
 }

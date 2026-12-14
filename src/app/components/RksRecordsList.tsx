@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../contexts/AuthContext';
 import { ScoreAPI } from '../lib/api/score';
@@ -322,9 +322,11 @@ function RksRecordsListInner({ showTitle = true, showDescription = true }: { sho
     return { text: '—', className: 'text-gray-400 dark:text-gray-500', title: '已在推分线以上或推分线缺失' };
   };
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const filteredResult = useMemo(() => {
     return filterSortLimitRksRecords(recordsWithPushAcc, {
-      searchQuery,
+      searchQuery: deferredSearchQuery,
       difficulty: filterDifficulty,
       onlyPositiveRks,
       rksRange: {
@@ -349,7 +351,7 @@ function RksRecordsListInner({ showTitle = true, showDescription = true }: { sho
     });
   }, [
     recordsWithPushAcc,
-    searchQuery,
+    deferredSearchQuery,
     filterDifficulty,
     onlyPositiveRks,
     sortBy,

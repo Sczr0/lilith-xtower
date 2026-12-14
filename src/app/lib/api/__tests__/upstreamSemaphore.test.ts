@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { createSemaphore } from '../upstreamSemaphore';
+import { createSemaphore, SemaphoreQueueFullError } from '../upstreamSemaphore';
 
 describe('createSemaphore', () => {
   it('rejects invalid maxConcurrent', () => {
@@ -54,5 +54,37 @@ describe('createSemaphore', () => {
     );
 
     expect(order).toEqual([0, 1, 2, 3]);
+  });
+
+  it('rejects with SemaphoreQueueFullError when queue is full', async () => {
+    const gate = createSemaphore(1, { maxQueue: 1 });
+    let releaseFirst!: () => void;
+    const first = gate.run(() => new Promise<void>((resolve) => { releaseFirst = resolve; }));
+    const second = gate.run(async () => 'queued');
+
+    await expect(gate.run(async () => 'overflow')).rejects.toBeInstanceOf(SemaphoreQueueFullError);
+
+    releaseFirst();
+    await expect(first).resolves.toBeUndefined();
+    await expect(second).resolves.toBe('queued');
+  });
+
+  it('cancels queued waiter on AbortSignal without consuming a slot', async () => {
+    const gate = createSemaphore(1, { maxQueue: 2 });
+    let releaseFirst!: () => void;
+    const first = gate.run(() => new Promise<void>((resolve) => { releaseFirst = resolve; }));
+
+    const ac = new AbortController();
+    const abortedTask = vi.fn(async () => 'should-not-run');
+    const abortedPromise = gate.run(abortedTask, { signal: ac.signal });
+    ac.abort(new Error('client disconnected'));
+
+    await expect(abortedPromise).rejects.toThrow('client disconnected');
+    expect(abortedTask).not.toHaveBeenCalled();
+
+    const third = gate.run(async () => 'ok');
+    releaseFirst();
+    await expect(first).resolves.toBeUndefined();
+    await expect(third).resolves.toBe('ok');
   });
 });

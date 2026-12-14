@@ -1,11 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useAuth } from '../contexts/AuthContext';
 import { type TabId, isDashboardTabId } from './components/Sidebar';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { AnnouncementModal } from '../components/AnnouncementModal';
 import { MenuGuide } from './components/MenuGuide';
+
+const AnnouncementModal = dynamic(
+  () => import('../components/AnnouncementModal').then((m) => m.AnnouncementModal),
+  { ssr: false },
+);
 import { RotatingTips } from '../components/RotatingTips';
 import { DashboardTabContent } from './components/DashboardTabContent';
 import { useDashboardPrefetch } from './hooks/useDashboardPrefetch';

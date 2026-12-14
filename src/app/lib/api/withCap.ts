@@ -112,6 +112,7 @@ export async function verifyCapToken(token: string | undefined | null): Promise<
 
     // 5xx：上游自身故障，计入熔断，本次按上游故障降级（不把故障算成「验证码错误」）
     if (res.status >= 500) {
+      void res.body?.cancel?.();
       recordUpstreamFailure();
       console.warn(`Cap siteverify upstream error: ${res.status}`);
       return { ok: false, reason: 'upstream_error' };
@@ -119,6 +120,7 @@ export async function verifyCapToken(token: string | undefined | null): Promise<
 
     // 4xx：上游存活且明确拒绝该 token —— 不计熔断，也不降级
     if (!res.ok) {
+      void res.body?.cancel?.();
       closeCircuit();
       return { ok: false, reason: 'invalid_token' };
     }

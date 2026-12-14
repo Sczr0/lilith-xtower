@@ -133,6 +133,26 @@ export default function VerifyPage() {
     // 读取 PNG 原始字节
     const pngBuffer = await file.arrayBuffer()
 
+    // 惰性解码并缓存当前文件的 ImageData，方案 A 失败回退方案 B 时直接复用，并立即释放 Canvas 显存
+    let cachedImageData: ImageData | null = null
+    const getImageData = async (): Promise<ImageData> => {
+      if (cachedImageData) return cachedImageData
+      const img = await loadImageFromFile(file)
+      const canvas = document.createElement('canvas')
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      try {
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('无法创建 canvas 上下文')
+        ctx.drawImage(img, 0, 0)
+        cachedImageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        return cachedImageData
+      } finally {
+        canvas.width = 0
+        canvas.height = 0
+      }
+    }
+
     // ── 方案 A：从 PNG tEXt 块读取 lilith-sig → 解析 sigHash → 精确提取 LSB ──
     try {
       const { extractLilithSigFromPng } = await import('../utils/pngChunks')
@@ -145,15 +165,7 @@ export default function VerifyPage() {
         const parsed = extractSvgSignature(wrapped)
 
         if (parsed) {
-          // 渲染 PNG 到 canvas 获取 ImageData
-          const img = await loadImageFromFile(file)
-          const canvas = document.createElement('canvas')
-          canvas.width = img.naturalWidth
-          canvas.height = img.naturalHeight
-          const ctx = canvas.getContext('2d')
-          if (!ctx) throw new Error('无法创建 canvas 上下文')
-          ctx.drawImage(img, 0, 0)
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+          const imageData = await getImageData()
 
           // 用解析出的 sigHash 做精确提取
           const hmacHex = parsed.hmac.replace(/[^0-9a-fA-F]/g, '')
@@ -187,14 +199,7 @@ export default function VerifyPage() {
     }
 
     // ── 方案 B：暴力扫描（回退，不可靠）──
-    const img = await loadImageFromFile(file)
-    const canvas = document.createElement('canvas')
-    canvas.width = img.naturalWidth
-    canvas.height = img.naturalHeight
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('无法创建 canvas 上下文')
-    ctx.drawImage(img, 0, 0)
-    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    const imageData = await getImageData()
 
     const foundMagic = scanWatermarkMagic(imageData)
     if (foundMagic) {
@@ -231,9 +236,8 @@ export default function VerifyPage() {
     setState('loading')
 
     try {
-      const text = await file.text()
-
       if (isSvg) {
+        const text = await file.text()
         await verifySvg(text)
       } else if (isPng) {
         await verifyPng(file)
@@ -416,15 +420,17 @@ export default function VerifyPage() {
 /** 将 File 加载为 HTMLImageElement */
 function loadImageFromFile(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const img = new Image()
-      img.onload = () => resolve(img)
-      img.onerror = () => reject(new Error('图片加载失败'))
-      img.src = reader.result as string
+    const objectUrl = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl)
+      resolve(img)
     }
-    reader.onerror = () => reject(new Error('文件读取失败'))
-    reader.readAsDataURL(file)
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl)
+      reject(new Error('图片加载失败'))
+    }
+    img.src = objectUrl
   })
 }
 

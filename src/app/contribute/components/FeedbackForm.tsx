@@ -22,21 +22,30 @@ export function FeedbackForm() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [category, setCategory] = useState<CategoryId>('tip');
 
-  async function handleSubmit(formData: FormData) {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
     setMessage(null);
     startTransition(async () => {
-      // Append category manually since it's controlled state
-      formData.set('category', category);
-      
-      const result = await submitFeedback(formData);
-      setMessage({
-        type: result.success ? 'success' : 'error',
-        text: result.message,
-      });
-      if (result.success) {
-        // 清空表单并收起高级选项
-        formRef.current?.reset();
-        setShowAdvanced(false);
+      try {
+        // Append category manually since it's controlled state
+        formData.set('category', category);
+
+        const result = await submitFeedback(formData);
+        setMessage({
+          type: result.success ? 'success' : 'error',
+          text: result.message,
+        });
+        if (result.success) {
+          // 清空表单并收起高级选项
+          formRef.current?.reset();
+          setShowAdvanced(false);
+        }
+      } catch (error) {
+        setMessage({
+          type: 'error',
+          text: error instanceof Error ? error.message : '提交失败，请稍后重试',
+        });
       }
     });
   }
@@ -56,7 +65,7 @@ export function FeedbackForm() {
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">投稿与反馈</h2>
       </div>
 
-      <form ref={formRef} action={handleSubmit} className="space-y-6">
+      <form ref={formRef} onSubmit={handleSubmit} className="space-y-6">
         {/* 反机器人蜜罐字段：正常用户不可见，若被填写则服务端会静默丢弃 */}
         <input type="text" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" />
 

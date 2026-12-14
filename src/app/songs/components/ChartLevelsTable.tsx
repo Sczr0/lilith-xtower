@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Search } from 'lucide-react';
 
 import type { Difficulty } from '@/app/lib/constants/difficultyColors';
@@ -70,6 +70,8 @@ const CHART_LEVELS_COLUMNS_SINGLE = [34, 22, 18, 26];
 /** 数据单元格：分隔线必须落在单元格上（border-separate 不画 tr 边框），行高才恒为常量。 */
 const CHART_LEVELS_BODY_CELL = 'border-b border-gray-100 dark:border-neutral-800/70';
 
+const zhCollator = new Intl.Collator('zh-Hans-CN');
+
 export function ChartLevelsTable({ songs }: { songs: SongInfo[] }) {
   const [filter, setFilter] = useState<DifficultyFilter>('ALL');
   const [query, setQuery] = useState('');
@@ -77,28 +79,39 @@ export function ChartLevelsTable({ songs }: { songs: SongInfo[] }) {
   const [maxLevel, setMaxLevel] = useState('');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
 
-  const q = query.trim().toLowerCase();
+  const deferredQuery = useDeferredValue(query);
+  const q = deferredQuery.trim().toLowerCase();
+
+  const indexedSongs = useMemo(
+    () =>
+      songs.map((song) => ({
+        song,
+        searchText: `${song.name} ${song.composer} ${song.id}`.toLowerCase(),
+      })),
+    [songs],
+  );
 
   const filtered = useMemo(() => {
     const min = minLevel === '' ? null : Number(minLevel);
     const max = maxLevel === '' ? null : Number(maxLevel);
 
-    return songs
-      .filter((song) => {
+    return indexedSongs
+      .filter(({ song, searchText }) => {
         if (displayLevelForFilter(song, filter) === null) return false;
-        if (q && !`${song.name} ${song.composer} ${song.id}`.toLowerCase().includes(q)) return false;
+        if (q && !searchText.includes(q)) return false;
         if (!matchLevelRange(song, filter, min, max)) return false;
         return true;
       })
       .sort((a, b) => {
-        const levelA = displayLevelForFilter(a, filter) as number;
-        const levelB = displayLevelForFilter(b, filter) as number;
+        const levelA = displayLevelForFilter(a.song, filter) as number;
+        const levelB = displayLevelForFilter(b.song, filter) as number;
         if (levelA !== levelB) {
           return sortDir === 'desc' ? levelB - levelA : levelA - levelB;
         }
-        return a.name.localeCompare(b.name, 'zh-Hans-CN');
-      });
-  }, [songs, filter, q, minLevel, maxLevel, sortDir]);
+        return zhCollator.compare(a.song.name, b.song.name);
+      })
+      .map((entry) => entry.song);
+  }, [indexedSongs, filter, q, minLevel, maxLevel, sortDir]);
 
   const stats = useMemo(() => {
     if (filter === 'ALL') {

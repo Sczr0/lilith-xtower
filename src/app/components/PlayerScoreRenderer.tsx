@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { StyledSelect } from './ui/Select';
 import { searchSong, type SongCandidate } from '../lib/api/song';
 import { SongCandidateList } from './SongCandidateList';
@@ -53,9 +53,22 @@ export function PlayerScoreRenderer() {
   const [resultImage, setResultImage] = useState<string | null>(null);
 
   // ── 渲染管线（后端 SVG → 客户端带水印 PNG）──
-  const { renderSvgToPng, startLoading, renderState } = useSvgToWatermarkedPng({
+  const { renderSvgToPng, startLoading, clear, renderState } = useSvgToWatermarkedPng({
     debugTag: 'PlayerBnExport',
   });
+  const isRendering = renderState === 'loading-svg' || renderState === 'rendering';
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (resultImage) URL.revokeObjectURL(resultImage);
+    };
+  }, [resultImage]);
 
   // 表单输入状态
   const [songName, setSongName] = useState('');
@@ -266,8 +279,10 @@ export function PlayerScoreRenderer() {
       // 获取 SVG 模板 → 客户端渲染为带水印 PNG（渲染失败回退后端 PNG，保证功能可用）
       const svgText = await ImageAPI.generateUserBnSVG(buildInput());
       const pngBlob = await renderSvgToPng(svgText, () => ImageAPI.generateUserBnImage(buildInput(), 'png'));
+      if (!isMountedRef.current) return;
       setResultImage(URL.createObjectURL(pngBlob));
     } catch (error) {
+      clear();
       const message = error instanceof Error ? error.message : '渲染失败';
       alert(`错误: ${message}`);
     }
@@ -493,10 +508,10 @@ export function PlayerScoreRenderer() {
             </button>
             <button
               onClick={renderScores}
-              disabled={renderState !== 'idle' || scoresList.length === 0 || !playerName.trim()}
+              disabled={isRendering || scoresList.length === 0 || !playerName.trim()}
               className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-medium py-2 px-4 rounded-lg transition-colors"
             >
-              {renderState !== 'idle' ? '渲染中...' : '渲染成绩'}
+              {isRendering ? '渲染中...' : '渲染成绩'}
             </button>
           </div>
         </section>

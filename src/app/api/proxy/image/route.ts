@@ -21,11 +21,16 @@ const ALLOWED_HOSTS = parseAllowedHosts();
 
 function isImageContentType(contentType: string | null): boolean {
   if (!contentType) return false;
-  return /^image\//i.test(contentType.trim());
+  const trimmed = contentType.trim();
+  if (/^image\/svg\+xml\b/i.test(trimmed)) return false;
+  return /^image\//i.test(trimmed);
 }
 
 function errorJson(message: string, status: number, extra?: Record<string, unknown>) {
-  return NextResponse.json({ error: message, ...extra }, { status });
+  return NextResponse.json(
+    { error: message, ...extra },
+    { status, headers: { 'Cache-Control': 'no-store' } },
+  );
 }
 
 export async function GET(req: NextRequest) {
@@ -49,9 +54,6 @@ export async function GET(req: NextRequest) {
     return errorJson('目标域名不在白名单中', 403, { hostname });
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
-
   try {
     const upstream = await fetch(target.toString(), {
       method: 'GET',
@@ -59,11 +61,13 @@ export async function GET(req: NextRequest) {
         Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
         'User-Agent': 'PhigrosQueryImageProxy/1.0',
       },
-      signal: controller.signal,
-      cache: 'force-cache',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      cache: 'no-store',
+      redirect: 'manual',
     });
 
     if (!upstream.ok) {
+      void upstream.body?.cancel();
       return errorJson('上游图片请求失败', upstream.status >= 500 ? 502 : upstream.status, {
         status: upstream.status,
       });
@@ -71,6 +75,7 @@ export async function GET(req: NextRequest) {
 
     const contentType = upstream.headers.get('content-type');
     if (!isImageContentType(contentType)) {
+      void upstream.body?.cancel();
       return errorJson('上游返回非图片内容', 415, { contentType });
     }
 
@@ -88,10 +93,10 @@ export async function GET(req: NextRequest) {
     return new NextResponse(upstream.body, { status: 200, headers });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';
-    const isTimeout = /aborted|abort/i.test(message);
+    const isTimeout =
+      (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) ||
+      /aborted|abort|timeout/i.test(message);
     return errorJson(isTimeout ? '图片代理请求超时' : '图片代理请求失败', isTimeout ? 504 : 502, { message });
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

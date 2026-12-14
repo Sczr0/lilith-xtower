@@ -113,6 +113,10 @@ describe('isPubliclyRoutableIp', () => {
     'fc00::1',
     'fd12:3456::1',
     'fe80::1',
+    'ff02::1',
+    'not:an:ip',
+    'foo::bar::baz',
+    'gggg::1',
     'not-an-ip',
   ])('treats %s as not publicly routable', (ip) => {
     expect(isPubliclyRoutableIp(ip)).toBe(false);
@@ -122,6 +126,7 @@ describe('isPubliclyRoutableIp', () => {
     expect(isPubliclyRoutableIp('172.32.0.1')).toBe(true);
     expect(isPubliclyRoutableIp('100.63.255.255')).toBe(true);
     expect(isPubliclyRoutableIp('100.128.0.1')).toBe(true);
+    expect(isPubliclyRoutableIp('::ffff:8.8.8.8')).toBe(true);
   });
 });
 
@@ -149,5 +154,16 @@ describe('slidingWindowAllow', () => {
     expect(slidingWindowAllow(`${base}:a`, 1, 60_000, 0)).toBe(true);
     expect(slidingWindowAllow(`${base}:b`, 1, 60_000, 0)).toBe(true);
     expect(slidingWindowAllow(`${base}:a`, 1, 60_000, 0)).toBe(false);
+  });
+
+  it('bounds memory by evicting oldest buckets when exceeding MAX_BUCKETS', () => {
+    const prefix = `cap:${Math.random()}:`;
+    const ts = 2_000_000_000_000;
+    expect(slidingWindowAllow(`${prefix}0`, 1, 60_000, ts)).toBe(true);
+    for (let i = 1; i <= 10_005; i += 1) {
+      expect(slidingWindowAllow(`${prefix}${i}`, 1, 60_000, ts)).toBe(true);
+    }
+    // 最早的桶已被淘汰，再次请求该 key 会作为新桶放行而非无限膨胀 Map
+    expect(slidingWindowAllow(`${prefix}0`, 1, 60_000, ts)).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { ImageAPI } from '../lib/api/image';
 import { useGenerationBusy, useGenerationManager, useGenerationResult } from '../contexts/GenerationContext';
@@ -29,7 +29,7 @@ export function SongSearchGenerator({ showTitle = true, showDescription = true }
   const { startTask, clearResult } = useGenerationManager();
   const isLoading = useGenerationBusy('song');
   const resultBlob = useGenerationResult<Blob>('song');
-  const imageUrl = useMemo(() => (resultBlob ? URL.createObjectURL(resultBlob) : null), [resultBlob]);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<SongCandidate[] | null>(null);
   const [candidateTotal, setCandidateTotal] = useState(0);
@@ -42,12 +42,17 @@ export function SongSearchGenerator({ showTitle = true, showDescription = true }
   });
 
   useEffect(() => {
+    if (!resultBlob) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- resultBlob 清空时同步清除派生 ObjectURL
+      setImageUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(resultBlob);
+    setImageUrl(url);
     return () => {
-      if (imageUrl) {
-        URL.revokeObjectURL(imageUrl);
-      }
+      URL.revokeObjectURL(url);
     };
-  }, [imageUrl]);
+  }, [resultBlob]);
 
   const generateImage = async (id: string) => {
     try {

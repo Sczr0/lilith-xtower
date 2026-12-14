@@ -16,8 +16,15 @@ const MAX_EVENTS = 50;
 const MAX_STR = 1000;
 const MAX_STACK = 8000;
 
+// 模块级单实例 Logger，沿用 next-axiom 内置批处理，避免每请求同步 flush 阻塞响应
+const logger = new Logger();
+
 export async function POST(req: NextRequest) {
-  const log = new Logger();
+  // 先做限流再解析 JSON，防止大量无效 payload 消耗 CPU/内存而不计入限流配额
+  const ip = resolveClientIp(req);
+  if (!allowReport(ip)) {
+    return new Response(null, { status: 204 });
+  }
 
   try {
     const contentType = req.headers.get('content-type') || '';
@@ -69,7 +76,7 @@ export async function POST(req: NextRequest) {
       return { kind, message, stack, page, version, viewId, t, online, networkType, login, events };
     })();
 
-    // 丢弃非法数据（先校验再限流，避免刷无效请求挤占配额）
+    // 丢弃非法数据
     if (!cleaned.kind || !ALLOWED_KINDS.has(cleaned.kind)) {
       return new Response(null, { status: 204 });
     }
@@ -77,17 +84,10 @@ export async function POST(req: NextRequest) {
       return new Response(null, { status: 204 });
     }
 
-    const ip = resolveClientIp(req);
-    if (!allowReport(ip)) {
-      return new Response(null, { status: 204 });
-    }
-
-    // 上报到 Axiom（失败不影响响应）
+    // 上报到 Axiom（非阻塞批量发送，失败不影响响应）
     try {
       const ua = req.headers.get('user-agent') || '';
-      log.info('client-error', { ...cleaned, ua });
-      // 必须 flush 才能确保数据发出
-      await log.flush();
+      logger.info('client-error', { ...cleaned, ua });
     } catch (e) {
       console.error('Axiom logging error:', e);
     }
