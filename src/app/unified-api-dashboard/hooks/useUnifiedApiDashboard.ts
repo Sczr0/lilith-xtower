@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 import type { UnifiedApiSectionId } from '../components/UnifiedApiSidebar';
-import { extractErrorMessage, type AsyncState, tryParseJson } from '../lib/unifiedApiDashboardUtils';
+import type { AsyncState } from '../lib/unifiedApiDashboardUtils';
+import { fetchSiteUserId } from '../../lib/api/userId';
 import { useAuth } from '../../contexts/AuthContext';
 import { useClientValue } from '../../hooks/useClientValue';
 import { AuthStorage } from '../../lib/storage/auth';
@@ -13,37 +14,8 @@ import type { UnifiedApiBindResponse, UnifiedApiTokenListResponse } from '../../
 
 const SITE_PLATFORM = 'PhigrosQuery';
 
-type UserIdResponse = { userId: string; userKind?: string | null };
-
 const isUnifiedApiSectionId = (value: string): value is UnifiedApiSectionId =>
   value === 'bind' || value === 'accounts' || value === 'tools';
-
-async function fetchSiteUserId(): Promise<string> {
-  const res = await fetch('/api/auth/user-id', {
-    method: 'POST',
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({}),
-  });
-
-  const text = await res.text();
-  const payload = tryParseJson(text);
-
-  if (!res.ok) {
-    throw new Error(extractErrorMessage(payload, `请求失败（${res.status}）`));
-  }
-
-  if (!payload || typeof payload !== 'object') {
-    throw new Error('返回格式异常：缺少 userId');
-  }
-
-  const p = payload as Partial<UserIdResponse>;
-  if (typeof p.userId !== 'string' || !p.userId.trim()) {
-    throw new Error('返回格式异常：缺少 userId');
-  }
-
-  return p.userId.trim();
-}
 
 export type UnifiedApiDashboardModel = {
   isAuthenticated: boolean;

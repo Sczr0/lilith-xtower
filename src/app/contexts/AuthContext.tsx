@@ -25,10 +25,11 @@ import {
   fetchSessionStatus,
   isTransientSessionStatusError,
 } from '../lib/auth/sessionStatus';
-import { AGREEMENT_ACCEPTED_KEY, BANNED_DETAIL_KEY } from '../lib/constants/storageKeys';
+import { AGREEMENT_ACCEPTED_KEY, BANNED_DETAIL_KEY, BANNED_USER_ID_KEY } from '../lib/constants/storageKeys';
 import { getCapToken } from '../lib/cap/client';
 import { consumePostLoginRedirect } from '../lib/auth/postLoginRedirect';
 import { AuthStorage } from '../lib/storage/auth';
+import { fetchSiteUserId } from '../lib/api/userId';
 import type { AuthCredential } from '../lib/types/auth';
 import { useServiceReachability } from '../hooks/useServiceReachability';
 
@@ -258,7 +259,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, [isInitialized, loadSessionStatus]);
 
   const performClientLogout = useCallback(
-    (reason: 'manual' | 'banned', detail?: string | null) => {
+    async (reason: 'manual' | 'banned', detail?: string | null) => {
       if (reason === 'banned' && banHandlingRef.current) return;
       sessionRequestIdRef.current += 1;
 
@@ -266,8 +267,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
         banHandlingRef.current = true;
         const normalizedDetail = detail?.trim() || DEFAULT_BANNED_DETAIL;
         sessionStorage.setItem(BANNED_DETAIL_KEY, normalizedDetail);
+        try {
+          // 必须在清除服务端会话前取回，否则 /api/auth/user-id 会因未登录失败。
+          const userId = await fetchSiteUserId();
+          sessionStorage.setItem(BANNED_USER_ID_KEY, userId);
+        } catch {
+          sessionStorage.removeItem(BANNED_USER_ID_KEY);
+        }
       } else {
         sessionStorage.removeItem(BANNED_DETAIL_KEY);
+        sessionStorage.removeItem(BANNED_USER_ID_KEY);
       }
 
       fetch('/api/session/logout', { method: 'POST' }).catch(() => {});
@@ -301,7 +310,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       const banResult = await detectGlobalBanFromResponse(response);
       if (banResult.isGlobalBan) {
-        performClientLogout('banned', banResult.detail);
+        await performClientLogout('banned', banResult.detail);
       }
       return response;
     };
@@ -349,6 +358,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
         banHandlingRef.current = false;
         sessionStorage.removeItem(BANNED_DETAIL_KEY);
+        sessionStorage.removeItem(BANNED_USER_ID_KEY);
 
         const consentRequired = data.consentRequired ?? false;
 
@@ -433,6 +443,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setShowAgreement(false);
     fetch('/api/session/logout', { method: 'POST' }).catch(() => {});
     sessionStorage.removeItem(BANNED_DETAIL_KEY);
+    sessionStorage.removeItem(BANNED_USER_ID_KEY);
     clearUserLocalCaches();
     AuthStorage.clearCachedLogin();
     setAuthState({
@@ -446,7 +457,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, []);
 
   const logout = useCallback(() => {
-    performClientLogout('manual');
+    void performClientLogout('manual');
   }, [performClientLogout]);
 
   const validateCurrentCredential = useCallback(async (): Promise<boolean> => {
