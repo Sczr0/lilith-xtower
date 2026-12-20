@@ -65,7 +65,7 @@ export const PUBLIC_PROXY_CACHE_RULES: PublicProxyCacheRule[] = [
 export type PublicProxyCacheEntry = {
   status: number;
   contentType: string;
-  body: string;
+  body: string | Uint8Array;
   etag: string;
 };
 
@@ -86,7 +86,12 @@ export class UpstreamPassthroughError extends Error {
 
 /** 按前缀边界匹配：'public/profile' 命中 'public/profile/x'，不命中 'public/profileX' */
 export function matchPublicProxyCachePrefix(pathJoined: string, prefix: string): boolean {
-  return pathJoined === prefix || pathJoined.startsWith(`${prefix}/`);
+  if (pathJoined === prefix) return true;
+  return (
+    pathJoined.length > prefix.length &&
+    pathJoined.startsWith(prefix) &&
+    pathJoined.charCodeAt(prefix.length) === 47
+  );
 }
 
 function createEntryCache(rule: PublicProxyCacheRule) {
@@ -102,13 +107,51 @@ const RULE_CACHES: { rule: PublicProxyCacheRule; cache: PublicProxyCacheInstance
  * 匹配"可源站缓存的公开只读 GET"。
  * 命中返回对应规则与缓存实例；未命中返回 null（走原有代理路径：转发 Cookie、no-store）。
  */
+function matchesJoinedPrefix(pathParts: string[], prefix: string): boolean {
+  const prefixLength = prefix.length;
+  let matched = 0;
+  let hasPathChar = false;
+
+  for (const part of pathParts) {
+    if (!part) continue;
+    if (hasPathChar) {
+      if (matched === prefixLength) return true;
+      if (prefix.charCodeAt(matched) !== 47) return false;
+      matched += 1;
+    }
+    hasPathChar = true;
+    for (let index = 0; index < part.length; index += 1) {
+      let code = part.charCodeAt(index);
+      if (code >= 65 && code <= 90) code += 32;
+      if (matched === prefixLength) return code === 47;
+      if (code !== prefix.charCodeAt(matched)) return false;
+      matched += 1;
+    }
+  }
+
+  return matched === prefixLength;
+}
+
+const PREFIX_FIRST_CHARS = new Set(RULE_CACHES.map(({ rule }) => rule.prefix.charCodeAt(0)));
+
 export function matchPublicGetCache(method: string, pathParts: string[]) {
   if (method !== 'GET') return null;
 
-  const pathJoined = pathParts.filter(Boolean).join('/').toLowerCase();
-  if (!pathJoined) return null;
+  let firstCode = -1;
+  for (const part of pathParts) {
+    if (part) {
+      firstCode = part.charCodeAt(0);
+      break;
+    }
+  }
+  if (firstCode === -1) return null;
+  if (firstCode >= 65 && firstCode <= 90) firstCode += 32;
+  if (!PREFIX_FIRST_CHARS.has(firstCode)) return null;
 
-  return RULE_CACHES.find(({ rule }) => matchPublicProxyCachePrefix(pathJoined, rule.prefix)) ?? null;
+  for (const item of RULE_CACHES) {
+    if (matchesJoinedPrefix(pathParts, item.rule.prefix)) return item;
+  }
+  return null;
 }
 
 /** 主动清空全部公开代理缓存（供 purge 管理端点调用） */

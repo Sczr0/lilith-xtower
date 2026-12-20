@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
 
-import { decideHtmlCacheControl, shouldApplyHtmlCache } from './middleware';
+import { decideHtmlCacheControl, middleware, shouldApplyHtmlCache } from './src/middleware';
 
 function makeRequest(pathname: string, init: { accept?: string; method?: string } = {}): NextRequest {
   const headers = new Headers();
@@ -67,6 +67,19 @@ describe('middleware shouldApplyHtmlCache', () => {
   it('does not treat prototype keys as public paths', () => {
     expect(shouldApplyHtmlCache(makeRequest('/constructor', { accept: '*/*' }))).toBe(false);
     expect(decideHtmlCacheControl({ pathname: '/constructor', hasSession: false })).toBe('private, no-store, max-age=0');
+  });
+
+  it('shared responses avoid headers mutated by the Next middleware adapter', () => {
+    for (const req of [
+      makeRequest('/', { accept: '*/*' }),
+      makeRequest('/dashboard', { accept: 'text/html' }),
+      makeRequest('/favicon.ico', { accept: 'text/html' }),
+    ]) {
+      const res = middleware(req);
+      expect(res.headers.has('set-cookie')).toBe(false);
+      expect(res.headers.has('location')).toBe(false);
+      expect(res.headers.has('x-middleware-rewrite')).toBe(false);
+    }
   });
 });
 

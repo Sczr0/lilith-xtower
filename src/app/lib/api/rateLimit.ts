@@ -13,9 +13,17 @@ const SWEEP_INTERVAL = 256;
 const SWEEP_MAX_WINDOW_MS = 60 * 60 * 1000; // 清扫兜底：超过该窗口的桶视为可回收
 const MAX_BUCKETS = 10_000; // 防止伪造随机 key 撑爆单机内存
 
-type Bucket = { windowMs: number; timestamps: number[] };
+type Bucket = {
+  key: string;
+  windowMs: number;
+  timestamps: number[];
+  prev: Bucket | null;
+  next: Bucket | null;
+};
 
 const buckets = new Map<string, Bucket>();
+let oldestBucket: Bucket | null = null;
+let newestBucket: Bucket | null = null;
 let writeCount = 0;
 
 export function slidingWindowAllow(
@@ -24,26 +32,60 @@ export function slidingWindowAllow(
   windowMs: number,
   now: number = Date.now(),
 ): boolean {
-  const bucket = buckets.get(key);
-  const timestamps = bucket?.timestamps ?? [];
-  const next = timestamps.filter((ts) => now - ts < windowMs);
+  const existing = buckets.get(key);
+  if (!existing && limit <= 0) return false;
 
-  if (next.length >= limit) {
-    // 仍然修剪过期时间戳，避免桶无限膨胀
-    if (next.length !== timestamps.length) buckets.set(key, { windowMs, timestamps: next });
-    return false;
-  }
+  if (existing) {
+    const timestamps = existing.timestamps;
+    const last = timestamps[timestamps.length - 1];
+    let needsSort = false;
 
-  if (!bucket && buckets.size >= MAX_BUCKETS) {
-    sweepExpired(now);
-    if (buckets.size >= MAX_BUCKETS) {
-      const oldestKey = buckets.keys().next().value;
-      if (oldestKey !== undefined) buckets.delete(oldestKey);
+    if (last !== undefined && now >= last) {
+      if (now - timestamps[0] >= windowMs) {
+        let expired = 0;
+        while (expired < timestamps.length && now - timestamps[expired] >= windowMs) expired += 1;
+        timestamps.splice(0, expired);
+      }
+    } else if (last !== undefined) {
+      const next = timestamps.filter((ts) => now - ts < windowMs).sort((a, b) => a - b);
+      existing.timestamps = next;
+      needsSort = true;
     }
-  }
 
-  next.push(now);
-  buckets.set(key, { windowMs, timestamps: next });
+    if (existing.timestamps.length >= limit) {
+      if (existing !== newestBucket) {
+        if (existing.prev) existing.prev.next = existing.next;
+        else oldestBucket = existing.next;
+        if (existing.next) existing.next.prev = existing.prev;
+        existing.prev = newestBucket;
+        existing.next = null;
+        if (newestBucket) newestBucket.next = existing;
+        else oldestBucket = existing;
+        newestBucket = existing;
+      }
+      return false;
+    }
+
+    existing.timestamps.push(now);
+    if (needsSort) existing.timestamps.sort((a, b) => a - b);
+    existing.windowMs = windowMs;
+    if (existing !== newestBucket) {
+      if (existing.prev) existing.prev.next = existing.next;
+      else oldestBucket = existing.next;
+      if (existing.next) existing.next.prev = existing.prev;
+      existing.prev = newestBucket;
+      existing.next = null;
+      if (newestBucket) newestBucket.next = existing;
+      else oldestBucket = existing;
+      newestBucket = existing;
+    }
+  } else {
+    if (buckets.size >= MAX_BUCKETS && oldestBucket) {
+      removeBucket(oldestBucket);
+    }
+
+    createBucket(key, windowMs, now);
+  }
 
   writeCount += 1;
   if (writeCount >= SWEEP_INTERVAL) {
@@ -53,84 +95,193 @@ export function slidingWindowAllow(
   return true;
 }
 
+function removeBucket(bucket: Bucket): void {
+  if (bucket.prev) bucket.prev.next = bucket.next;
+  else oldestBucket = bucket.next;
+  if (bucket.next) bucket.next.prev = bucket.prev;
+  else newestBucket = bucket.prev;
+  bucket.prev = null;
+  bucket.next = null;
+  buckets.delete(bucket.key);
+}
+
+function createBucket(key: string, windowMs: number, now: number): Bucket {
+  const bucket: Bucket = { key, windowMs, timestamps: [now], prev: newestBucket, next: null };
+  if (newestBucket) newestBucket.next = bucket;
+  else oldestBucket = bucket;
+  newestBucket = bucket;
+  buckets.set(key, bucket);
+  return bucket;
+}
+
 /** 全量清扫：删除窗口内已无任何记录的桶（惰性触发，成本 O(桶数)）。 */
 function sweepExpired(now: number): void {
-  for (const [key, bucket] of buckets) {
+  for (const bucket of buckets.values()) {
     const last = bucket.timestamps[bucket.timestamps.length - 1];
     if (last === undefined) {
-      buckets.delete(key);
+      removeBucket(bucket);
       continue;
     }
     const effectiveWindow = Math.min(bucket.windowMs, SWEEP_MAX_WINDOW_MS);
     if (now - last >= effectiveWindow) {
-      buckets.delete(key);
+      removeBucket(bucket);
     }
   }
 }
 
-function isValidIpv4(ip: string): boolean {
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
-  if (!v4) return false;
-  return v4.slice(1).every((part) => Number(part) <= 255);
+function parseIpv4Packed(ip: string, start = 0, end = ip.length): number {
+  let packed = 0;
+  let part = 0;
+  let digits = 0;
+  let partIndex = 0;
+
+  for (let index = start; index < end; index += 1) {
+    const code = ip.charCodeAt(index);
+    if (code >= 48 && code <= 57) {
+      digits += 1;
+      if (digits > 3) return -1;
+      part = part * 10 + (code - 48);
+    } else if (code === 46) {
+      if (digits === 0 || part > 255 || partIndex >= 3) return -1;
+      packed = (packed << 8) | part;
+      part = 0;
+      digits = 0;
+      partIndex += 1;
+    } else {
+      return -1;
+    }
+  }
+
+  if (digits === 0 || part > 255 || partIndex !== 3) return -1;
+  return ((packed << 8) | part) >>> 0;
 }
 
-function isValidIpv6(ip: string): boolean {
-  if (!ip.includes(':')) return false;
+const parsedHextets = new Uint16Array(8);
+const HEX_DIGITS = new Int8Array(128).fill(-1);
+for (let digit = 0; digit < 10; digit += 1) HEX_DIGITS[48 + digit] = digit;
+for (let digit = 0; digit < 6; digit += 1) {
+  HEX_DIGITS[97 + digit] = 10 + digit;
+  HEX_DIGITS[65 + digit] = 10 + digit;
+}
+
+function parseIpv6Hextets(ip: string): boolean {
   // 处理末尾嵌入 IPv4 的混合写法（如 ::ffff:203.0.113.1）
   let normalized = ip;
+  const originalLength = ip.length;
   const lastColon = ip.lastIndexOf(':');
-  const tail = ip.slice(lastColon + 1);
-  if (tail.includes('.')) {
-    if (!isValidIpv4(tail)) return false;
-    normalized = `${ip.slice(0, lastColon + 1)}0:0`;
+  let tailHasDot = false;
+  for (let index = lastColon + 1; index < originalLength; index += 1) {
+    if (ip.charCodeAt(index) === 46) {
+      tailHasDot = true;
+      break;
+    }
+  }
+  if (tailHasDot) {
+    const packed = parseIpv4Packed(ip, lastColon + 1, originalLength);
+    if (packed < 0) return false;
+    normalized = `${ip.slice(0, lastColon + 1)}${(packed >>> 16).toString(16)}:${(packed & 0xffff).toString(16)}`;
   }
 
-  const parts = normalized.split('::');
-  if (parts.length > 2) return false; // 最多允许一个 ::
+  const length = normalized.length;
+  let index = 0;
+  let groupIndex = 0;
+  let compressionAt = -1;
 
-  const parseGroups = (segment: string): string[] | null => {
-    if (!segment) return [];
-    const groups = segment.split(':');
-    for (const g of groups) {
-      if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+  if (length >= 2 && normalized.charCodeAt(0) === 58) {
+    if (normalized.charCodeAt(1) !== 58) return false;
+    compressionAt = 0;
+    index = 2;
+  }
+
+  while (index < length) {
+    let value = 0;
+    let digits = 0;
+
+    while (index < length) {
+      const code = normalized.charCodeAt(index);
+      if (code === 58) break;
+      const digit = code < 128 ? HEX_DIGITS[code]! : -1;
+      if (digit < 0 || digits === 4) return false;
+      value = (value << 4) | digit;
+      digits += 1;
+      index += 1;
     }
-    return groups;
-  };
 
-  const left = parseGroups(parts[0] ?? '');
-  const right = parts.length === 2 ? parseGroups(parts[1] ?? '') : [];
-  if (!left || !right) return false;
+    if (digits === 0 || groupIndex >= 8) return false;
+    parsedHextets[groupIndex] = value;
+    groupIndex += 1;
 
-  const totalGroups = left.length + right.length;
-  return parts.length === 2 ? totalGroups < 8 : totalGroups === 8;
+    if (index === length) break;
+    index += 1;
+    if (index === length) return false;
+    if (normalized.charCodeAt(index) === 58) {
+      if (compressionAt !== -1) return false;
+      compressionAt = groupIndex;
+      index += 1;
+      if (index === length) break;
+    }
+  }
+
+  if (compressionAt === -1) return groupIndex === 8;
+  if (groupIndex >= 8) return false;
+
+  const zeros = 8 - groupIndex;
+  for (let cursor = groupIndex - 1; cursor >= compressionAt; cursor -= 1) {
+    parsedHextets[cursor + zeros] = parsedHextets[cursor]!;
+  }
+  for (let cursor = compressionAt; cursor < compressionAt + zeros; cursor += 1) {
+    parsedHextets[cursor] = 0;
+  }
+  return true;
+}
+
+function isPubliclyRoutableIpv4(packed: number): boolean {
+  const a = (packed >>> 24) & 0xff;
+  const b = (packed >>> 16) & 0xff;
+  if (a === 0 || a === 10 || a === 127) return false; // 本机/内网/回环
+  if (a === 169 && b === 254) return false; // link-local
+  if (a === 172 && b >= 16 && b <= 31) return false; // 内网
+  if (a === 192 && b === 168) return false; // 内网
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT
+  return true;
 }
 
 /**
  * 判断 IP 是否为可公网路由地址（用于从 XFF 中跳过私有/回环跳数）。
  * 覆盖常见 v4 私有段与 v6 回环/ULA/link-local/组播；解析不了的格式按不可路由处理。
  */
-export function isPubliclyRoutableIp(ip: string): boolean {
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
-  if (v4) {
-    const octets = v4.slice(1).map(Number);
-    if (octets.some((n) => n > 255)) return false;
-    const [a, b] = octets;
-    if (a === 0 || a === 10 || a === 127) return false; // 本机/内网/回环
-    if (a === 169 && b === 254) return false; // link-local
-    if (a === 172 && b >= 16 && b <= 31) return false; // 内网
-    if (a === 192 && b === 168) return false; // 内网
-    if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT
-    return true;
+function isPubliclyRoutableIpv6Parsed(): boolean {
+  const hextets = parsedHextets;
+
+  let firstFiveZero = true;
+  for (let index = 0; index < 5; index += 1) {
+    if (hextets[index] !== 0) {
+      firstFiveZero = false;
+      break;
+    }
   }
 
-  const lower = ip.toLowerCase();
-  if (!isValidIpv6(lower)) return false;
-  if (lower === '::' || lower === '::1') return false;
-  if (lower.startsWith('::ffff:')) return isPubliclyRoutableIp(lower.slice('::ffff:'.length)); // v4-mapped
-  if (lower.startsWith('fc') || lower.startsWith('fd')) return false; // ULA fc00::/7
-  if (/^fe[89ab]/.test(lower)) return false; // link-local fe80::/10
-  if (lower.startsWith('ff')) return false; // multicast ff00::/8
+  // ::ffff:0:0/96 IPv4-mapped
+  if (firstFiveZero && hextets[5] === 0xffff) {
+    return isPubliclyRoutableIpv4((hextets[6]! << 16) | hextets[7]!);
+  }
+  // ::/96 IPv4-compatible（含未指定 :: 与回环 ::1）
+  if (firstFiveZero && hextets[5] === 0) {
+    return isPubliclyRoutableIpv4((hextets[6]! << 16) | hextets[7]!);
+  }
+
+  const first = hextets[0]!;
+  if ((first & 0xfe00) === 0xfc00) return false; // ULA fc00::/7
+  if ((first & 0xffc0) === 0xfe80) return false; // link-local fe80::/10
+  if ((first & 0xff00) === 0xff00) return false; // multicast ff00::/8
   return true;
+}
+
+export function isPubliclyRoutableIp(ip: string): boolean {
+  const packed = parseIpv4Packed(ip);
+  if (packed >= 0) return isPubliclyRoutableIpv4(packed);
+  if (!parseIpv6Hextets(ip)) return false;
+  return isPubliclyRoutableIpv6Parsed();
 }
 
 /**
@@ -154,23 +305,49 @@ export function isPubliclyRoutableIp(ip: string): boolean {
  * - 拿不到可信 IP 时返回 'unknown'：限流退化为全局共享桶（宁可全站共享限额，
  *   不可放任伪造头绕过）。
  */
+function isPubliclyRoutableRange(value: string, start: number, end: number): boolean {
+  const packed = parseIpv4Packed(value, start, end);
+  if (packed >= 0) return isPubliclyRoutableIpv4(packed);
+  for (let index = start; index < end; index += 1) {
+    if (value.charCodeAt(index) === 58) {
+      if (!parseIpv6Hextets(value.slice(start, end))) return false;
+      return isPubliclyRoutableIpv6Parsed();
+    }
+  }
+  return false;
+}
+
 export function resolveClientIpFromHeaders(headers: Pick<Headers, 'get'>): string {
-  const trustedHeader = (process.env.TRUSTED_CLIENT_IP_HEADER ?? '').trim();
-  if (trustedHeader) {
-    return headers.get(trustedHeader)?.trim() || 'unknown';
+  const configured = process.env.TRUSTED_CLIENT_IP_HEADER;
+  if (configured) {
+    const trustedHeader = configured.trim();
+    if (trustedHeader) return headers.get(trustedHeader)?.trim() || 'unknown';
   }
 
   const xff = headers.get('x-forwarded-for');
   if (xff) {
-    const hops = xff
-      .split(',')
-      .map((hop) => hop.trim())
-      .filter(Boolean);
-    for (let index = hops.length - 1; index >= 0; index -= 1) {
-      if (isPubliclyRoutableIp(hops[index])) return hops[index];
+    let end = xff.length;
+    let lastStart = -1;
+    let lastEnd = -1;
+
+    while (end > 0) {
+      const comma = xff.lastIndexOf(',', end - 1);
+      let hopStart = comma + 1;
+      let hopEnd = end;
+      while (hopStart < hopEnd && xff.charCodeAt(hopStart) <= 32) hopStart += 1;
+      while (hopEnd > hopStart && xff.charCodeAt(hopEnd - 1) <= 32) hopEnd -= 1;
+      if (hopEnd > hopStart) {
+        if (lastStart === -1) {
+          lastStart = hopStart;
+          lastEnd = hopEnd;
+        }
+        if (isPubliclyRoutableRange(xff, hopStart, hopEnd)) return xff.slice(hopStart, hopEnd);
+      }
+      end = comma;
     }
+
     // 全部为私有/非法地址时退回最后一跳，保证仍有稳定的限流 key（如本机调试）
-    return hops[hops.length - 1] ?? 'unknown';
+    return lastStart === -1 ? 'unknown' : xff.slice(lastStart, lastEnd);
   }
 
   return 'unknown';
@@ -179,4 +356,12 @@ export function resolveClientIpFromHeaders(headers: Pick<Headers, 'get'>): strin
 /** Route Handler 入口：从 NextRequest 解析客户端 IP（委托给 resolveClientIpFromHeaders）。 */
 export function resolveClientIp(req: NextRequest): string {
   return resolveClientIpFromHeaders(req.headers);
+}
+
+/** 仅用于测试：清空全局限流状态。 */
+export function resetRateLimitForTest(): void {
+  buckets.clear();
+  oldestBucket = null;
+  newestBucket = null;
+  writeCount = 0;
 }

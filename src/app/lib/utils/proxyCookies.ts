@@ -20,16 +20,24 @@ export function filterOutSiteOwnedCookies(
   cookieHeader: string,
   siteOwnedNames: ReadonlySet<string>,
 ): string {
-  return cookieHeader
-    .split(';')
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .filter((part) => {
+  let forwarded = '';
+  let start = 0;
+  const length = cookieHeader.length;
+  while (start <= length) {
+    let end = cookieHeader.indexOf(';', start);
+    if (end === -1) end = length;
+    const part = cookieHeader.slice(start, end).trim();
+    if (part) {
       const eq = part.indexOf('=');
       const name = eq === -1 ? part : part.slice(0, eq).trim();
-      return !siteOwnedNames.has(name);
-    })
-    .join('; ');
+      if (!siteOwnedNames.has(name)) {
+        forwarded = forwarded ? `${forwarded}; ${part}` : part;
+      }
+    }
+    if (end === length) break;
+    start = end + 1;
+  }
+  return forwarded;
 }
 
 /** 响应侧：净化上游 Set-Cookie；返回 null 表示该条应被丢弃 */
@@ -37,25 +45,29 @@ export function sanitizeUpstreamSetCookie(
   setCookieValue: string,
   siteOwnedNames: ReadonlySet<string>,
 ): string | null {
-  const segments = setCookieValue.split(';');
-  const pair = segments[0] ?? '';
+  const firstSemicolon = setCookieValue.indexOf(';');
+  const pair = firstSemicolon === -1 ? setCookieValue : setCookieValue.slice(0, firstSemicolon);
   const eq = pair.indexOf('=');
   if (eq <= 0) return null; // 无 name=value 结构，视为畸形条目丢弃
 
   const name = pair.slice(0, eq).trim();
   if (!name || siteOwnedNames.has(name)) return null;
 
-  const keptSegments = [pair];
-  for (let index = 1; index < segments.length; index += 1) {
-    const segment = segments[index];
+  let sanitized = pair;
+  let start = firstSemicolon === -1 ? -1 : firstSemicolon + 1;
+  while (start >= 0) {
+    let next = setCookieValue.indexOf(';', start);
+    if (next === -1) next = setCookieValue.length;
+    const segment = setCookieValue.slice(start, next);
     const trimmed = segment.trim();
     const attrEq = trimmed.indexOf('=');
     const attrKey = (attrEq === -1 ? trimmed : trimmed.slice(0, attrEq)).trim().toLowerCase();
     // Domain 属性剥离：Set-Cookie 来自本站响应，浏览器只可能将其落到本站域；
     // 去掉 Domain 可避免放大到父域（如 xtower.site），收窄为 host-only
-    if (attrKey === 'domain') continue;
-    keptSegments.push(segment);
+    if (attrKey !== 'domain') sanitized = `${sanitized};${segment}`;
+    if (next === setCookieValue.length) break;
+    start = next + 1;
   }
 
-  return keptSegments.join(';');
+  return sanitized;
 }

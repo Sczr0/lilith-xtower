@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { resolveUnifiedApiUpstreamBaseUrl } from '../upstream';
 
 // 需要服务端代理以绕过浏览器 CORS/CSP，并避免在客户端直连第三方域名
@@ -21,15 +21,20 @@ function parseAllowedPrefixes(): Set<string> {
 
 const ALLOWED_PREFIXES = parseAllowedPrefixes();
 
-function hasUnsafePathSegment(pathParts: string[]): boolean {
-  return pathParts.some(
-    (part) => part === '.' || part === '..' || part.includes('/') || part.includes('\\') || part.includes('\0'),
-  );
-}
-
 function isAllowedUnifiedPath(pathParts: string[]): boolean {
-  if (hasUnsafePathSegment(pathParts)) return false;
-  const first = pathParts.find(Boolean)?.toLowerCase() ?? '';
+  let first = '';
+  let firstResolved = false;
+  for (const part of pathParts) {
+    if (part === '.' || part === '..') return false;
+    for (let index = 0; index < part.length; index += 1) {
+      const code = part.charCodeAt(index);
+      if (code === 47 || code === 92 || code === 0) return false;
+    }
+    if (!firstResolved && part) {
+      first = part.toLowerCase();
+      firstResolved = true;
+    }
+  }
   return ALLOWED_PREFIXES.has(first);
 }
 
@@ -60,38 +65,56 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   return proxyToUnifiedApi(req, path);
 }
 
-function buildUpstreamUrl(baseUrl: string, pathParts: string[], search: string) {
-  const safeParts = pathParts
-    .filter((p) => typeof p === 'string' && p.length > 0)
-    .map((p) => p.replace(/^\//, ''))
-    .map(encodeURIComponent);
-  const upstream = new URL(`${baseUrl}/${safeParts.join('/')}`);
-  upstream.search = search;
-  return upstream;
+function buildUpstreamUrl(baseUrl: string, pathParts: string[], search: string): string {
+  let safe = '';
+  for (const part of pathParts) {
+    if (typeof part !== 'string' || part.length === 0) continue;
+    safe = safe ? `${safe}/${encodeURIComponent(part)}` : encodeURIComponent(part);
+  }
+  return `${baseUrl}/${safe}${search}`;
+}
+
+type BaseUrlInfo = { joinable: boolean };
+let cachedBaseInfo: { baseUrl: string; info: BaseUrlInfo } | null = null;
+let cachedContentType = '';
+let cachedResponseHeaders: Headers | null = null;
+
+function resolveBaseInfo(baseUrl: string): BaseUrlInfo {
+  if (cachedBaseInfo?.baseUrl === baseUrl) return cachedBaseInfo.info;
+  const pathname = new URL(baseUrl).pathname.replace(/\/+$/, '');
+  // 基址含查询串/片段或拼接后脱离基路径时拒绝
+  const joinable =
+    !baseUrl.includes('?') &&
+    !baseUrl.includes('#') &&
+    new URL(`${baseUrl}/x`).pathname.startsWith(`${pathname}/`);
+  const info = { joinable };
+  cachedBaseInfo = { baseUrl, info };
+  return info;
 }
 
 async function proxyToUnifiedApi(req: NextRequest, pathParts: string[]) {
   if (!isAllowedUnifiedPath(pathParts)) {
-    return NextResponse.json(
+    return Response.json(
       { error: 'Not Found' },
       { status: 404, headers: { 'Cache-Control': 'no-store' } },
     );
   }
 
-  const upstreamBaseUrl = await resolveUnifiedApiUpstreamBaseUrl(req);
-  const upstream = buildUpstreamUrl(upstreamBaseUrl, pathParts, req.nextUrl.search);
-  const basePathname = new URL(upstreamBaseUrl).pathname.replace(/\/+$/, '');
-  if (!upstream.pathname.startsWith(`${basePathname}/`)) {
-    return NextResponse.json(
+  const resolvedBaseUrl = resolveUnifiedApiUpstreamBaseUrl(req);
+  const upstreamBaseUrl = typeof resolvedBaseUrl === 'string' ? resolvedBaseUrl : await resolvedBaseUrl;
+  if (!resolveBaseInfo(upstreamBaseUrl).joinable) {
+    return Response.json(
       { error: 'Not Found' },
       { status: 404, headers: { 'Cache-Control': 'no-store' } },
     );
   }
+  const upstream = buildUpstreamUrl(upstreamBaseUrl, pathParts, req.nextUrl.search);
   const method = req.method.toUpperCase();
 
   try {
-    const contentType = req.headers.get('content-type') || 'application/json';
-    const accept = req.headers.get('accept') || 'application/json';
+    const reqHeaders = req.headers;
+    const contentType = reqHeaders.get('content-type') || 'application/json';
+    const accept = reqHeaders.get('accept') || 'application/json';
 
     const headers: Record<string, string> = {
       Accept: accept,
@@ -105,7 +128,7 @@ async function proxyToUnifiedApi(req: NextRequest, pathParts: string[]) {
         ? undefined
         : await req.text().catch(() => undefined);
 
-    const res = await fetch(upstream.toString(), {
+    const res = await fetch(upstream, {
       method,
       headers,
       body,
@@ -116,7 +139,7 @@ async function proxyToUnifiedApi(req: NextRequest, pathParts: string[]) {
 
     if (res.status >= 300 && res.status < 400) {
       void res.body?.cancel();
-      return new NextResponse(null, {
+      return new Response(null, {
         status: res.status,
         headers: {
           'Cache-Control': 'no-store',
@@ -129,17 +152,21 @@ async function proxyToUnifiedApi(req: NextRequest, pathParts: string[]) {
     // 流式透传上游响应体，避免大 body 整体读入内存。
     // 超时用 AbortSignal.timeout：它由运行时自动回收，且覆盖到 body 传输结束，
     // 不会像手工 setTimeout + finally clearTimeout 那样在响应体传完前就解除超时保护。
-    return new NextResponse(res.body, {
-      status: res.status,
-      headers: {
+    if (resContentType !== cachedContentType || cachedResponseHeaders === null) {
+      cachedContentType = resContentType;
+      cachedResponseHeaders = new Headers({
         'Content-Type': resContentType,
         'Cache-Control': 'no-store',
-      },
+      });
+    }
+    return new Response(res.body, {
+      status: res.status,
+      headers: cachedResponseHeaders,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';
     const isTimeout = /aborted|abort/i.test(message);
-    return NextResponse.json(
+    return Response.json(
       { error: isTimeout ? '联合API请求超时，请稍后重试' : `联合API请求失败：${message}` },
       { status: isTimeout ? 504 : 502, headers: { 'Cache-Control': 'no-store' } },
     );

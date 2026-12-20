@@ -24,6 +24,16 @@ function callbackHost(value: string): string {
   }
 }
 
+function safeRedirectTarget(value: string): string | null {
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
 export function DelegationConsentPanel({ request }: { request: DelegationRequest }) {
   const [busy, setBusy] = useState<'approve' | 'deny' | null>(null)
   const [error, setError] = useState('')
@@ -49,7 +59,9 @@ export function DelegationConsentPanel({ request }: { request: DelegationRequest
       if (typeof payload?.redirect_url !== 'string' || !payload.redirect_url) {
         throw new Error('服务端未返回回调地址')
       }
-      window.location.assign(payload.redirect_url)
+      const target = safeRedirectTarget(payload.redirect_url)
+      if (!target) throw new Error('服务端返回的回调地址无效')
+      window.location.assign(target)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '授权请求处理失败')
       setBusy(null)

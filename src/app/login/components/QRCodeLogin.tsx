@@ -73,7 +73,7 @@ export function QRCodeLogin({ taptapVersion }: QRCodeLoginProps) {
     }
   }, []);
 
-  // 拿到 sessionToken 后统一提交到 /api/session/login（Cap 验证 → 建立会话）
+  // 拿到 sessionToken 后统一提交到 /api/session/login 建立会话
   const submitSessionLogin = useCallback(async (sessionToken: string) => {
     const credential: SessionCredential = {
       type: 'session',

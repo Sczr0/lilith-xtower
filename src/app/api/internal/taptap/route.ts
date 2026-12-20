@@ -2,6 +2,9 @@ import { randomUUID } from 'crypto';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
+import { resolveClientIpFromHeaders, slidingWindowAllow } from '@/app/lib/api/rateLimit';
+import { readJsonBodyLimited } from '@/app/lib/api/readJsonBody';
+
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
@@ -22,12 +25,21 @@ export const dynamic = 'force-dynamic';
 type Action = 'device_code' | 'poll_token' | 'profile' | 'leancloud';
 const VALID_ACTIONS: readonly Action[] = ['device_code', 'poll_token', 'profile', 'leancloud'];
 
+const RATE_LIMITS: Record<Action, { limit: number; windowMs: number }> = {
+  device_code: { limit: 30, windowMs: 60_000 },
+  poll_token: { limit: 240, windowMs: 60_000 },
+  profile: { limit: 30, windowMs: 60_000 },
+  leancloud: { limit: 10, windowMs: 60_000 },
+};
+const UNKNOWN_IP_LIMIT_MULTIPLIER = 10;
+
 const UPSTREAM_BASE = (process.env.UNIFIED_API_BASE_URL || 'https://seekend.xtower.site').replace(/\/+$/, '');
 const AUTH_BASE = `${UPSTREAM_BASE}/api/v1/auth/qrcode`;
 const FLOW_TTL_MS = 10 * 60 * 1000;
 const FLOW_SWEEP_INTERVAL = 64;
 const MAX_FLOWS = 1000;
 const UPSTREAM_TIMEOUT_MS = 15_000;
+const MAX_BODY_CHARS = 16 * 1024;
 
 type Flow = { qrId: string; version: 'cn' | 'global'; createdAt: number; sessionToken?: string; used?: boolean };
 
@@ -56,10 +68,19 @@ type UpstreamStatus = { status?: string; sessionToken?: string; message?: string
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json().catch(() => ({}))) as Body;
+    const parsed = await readJsonBodyLimited(request, MAX_BODY_CHARS);
+    if (!parsed.ok) return jsonNoStore({ error: '请求体过大' }, 413);
+    const body = (parsed.value && typeof parsed.value === 'object' ? parsed.value : {}) as Body;
     const action = body.action;
     if (!action || !VALID_ACTIONS.includes(action)) return jsonNoStore({ error: 'Unknown action' }, 400);
     const version: 'cn' | 'global' = body.version === 'global' ? 'global' : 'cn';
+
+    const ip = resolveClientIpFromHeaders(request.headers);
+    const { limit, windowMs } = RATE_LIMITS[action];
+    const effectiveLimit = ip === 'unknown' ? limit * UNKNOWN_IP_LIMIT_MULTIPLIER : limit;
+    if (!slidingWindowAllow(`taptap:${ip}:${action}`, effectiveLimit, windowMs)) {
+      return jsonNoStore({ error: '请求过于频繁，请稍后重试' }, 429);
+    }
 
     if (action === 'device_code') {
       const res = await fetch(`${AUTH_BASE}?taptapVersion=${version}`, {

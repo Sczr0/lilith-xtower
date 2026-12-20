@@ -19,7 +19,7 @@ describe('OpenPlatformApiKeysPanel', () => {
       .fn()
       // Initial refreshKeys
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ keys: [] }), {
+        new Response(JSON.stringify({ items: [] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
@@ -37,6 +37,12 @@ describe('OpenPlatformApiKeysPanel', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<OpenPlatformApiKeysPanel />);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('正在加载 API Key 列表...')).toBeNull();
+    });
+    expect(screen.queryByText('API Key 列表响应格式不正确。')).toBeNull();
 
     const openFormButton = await screen.findByRole('button', { name: '创建 API key' });
     fireEvent.click(openFormButton);

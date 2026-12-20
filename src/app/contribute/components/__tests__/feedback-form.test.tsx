@@ -50,4 +50,29 @@ describe('FeedbackForm', () => {
       expect(textarea.value).toBe('');
     });
   });
+
+  it('disables submit while pending, sends FormData with selected category, and restores after resolve', async () => {
+    const { promise, resolve: resolveSubmit } = Promise.withResolvers<{ success: boolean; message: string }>();
+    submitFeedbackMock.mockImplementationOnce(() => promise);
+
+    const { container } = render(<FeedbackForm />);
+    fireEvent.click(screen.getByRole('button', { name: 'Bug 反馈' }));
+    const textarea = container.querySelector('textarea[name="content"]') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '页面报错' } });
+    fireEvent.change(screen.getByLabelText(/联系方式/), { target: { value: 'qq:123456' } });
+    fireEvent.submit(container.querySelector('form') as HTMLFormElement);
+
+    const pendingButton = await screen.findByRole('button', { name: /发送中/ });
+    expect((pendingButton as HTMLButtonElement).disabled).toBe(true);
+
+    const formData = submitFeedbackMock.mock.calls[0]?.[0] as FormData;
+    expect(formData.get('content')).toBe('页面报错');
+    expect(formData.get('category')).toBe('bug');
+    expect(formData.get('contact')).toBe('qq:123456');
+
+    resolveSubmit({ success: true, message: '提交成功' });
+    expect(await screen.findByText('提交成功')).toBeTruthy();
+    const restoredButton = screen.getByRole('button', { name: '提交反馈' }) as HTMLButtonElement;
+    expect(restoredButton.disabled).toBe(false);
+  });
 });

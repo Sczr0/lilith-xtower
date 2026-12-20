@@ -13,8 +13,18 @@ let cached: CacheState | null = null;
 let inflight: Promise<string> | null = null;
 
 function normalizeBaseUrl(url: string): string {
-  return url.replace(/\/+$/, '');
+  return url.endsWith('/') ? url.replace(/\/+$/, '') : url;
 }
+
+let fallbackRaw: string | undefined;
+let fallbackValue = DEFAULT_FALLBACK_BASE_URL;
+let fallbackInitialized = false;
+let localRaw: string | undefined;
+let localValue = DEFAULT_LOCAL_BASE_URL;
+let localInitialized = false;
+let probeModeRaw: string | undefined;
+let probeMode: 'force_on' | 'force_off' | 'auto' = 'auto';
+let probeModeInitialized = false;
 
 function parseEnvNumber(name: string, fallback: number): number {
   const raw = (process.env[name] ?? '').trim();
@@ -39,7 +49,7 @@ function isLoopbackHost(host: string): boolean {
 }
 
 function shouldEnableLocalProbe(req: NextRequest): boolean {
-  const mode = parseEnvSwitch01('UNIFIED_API_LOCAL_PROBE');
+  const mode = getProbeMode();
   if (mode === 'force_off') return false;
   if (mode === 'force_on') return true;
 
@@ -69,16 +79,36 @@ async function probeHttpReachable(baseUrl: string, timeoutMs: number): Promise<b
 }
 
 function getFallbackBaseUrl(): string {
-  const fallback = process.env.UNIFIED_API_BASE_URL || DEFAULT_FALLBACK_BASE_URL;
-  return normalizeBaseUrl(fallback);
+  const raw = process.env.UNIFIED_API_BASE_URL;
+  if (!fallbackInitialized || raw !== fallbackRaw) {
+    fallbackRaw = raw;
+    fallbackValue = normalizeBaseUrl(raw || DEFAULT_FALLBACK_BASE_URL);
+    fallbackInitialized = true;
+  }
+  return fallbackValue;
 }
 
 function getLocalBaseUrl(): string {
-  const local = process.env.UNIFIED_API_LOCAL_BASE_URL || DEFAULT_LOCAL_BASE_URL;
-  return normalizeBaseUrl(local);
+  const raw = process.env.UNIFIED_API_LOCAL_BASE_URL;
+  if (!localInitialized || raw !== localRaw) {
+    localRaw = raw;
+    localValue = normalizeBaseUrl(raw || DEFAULT_LOCAL_BASE_URL);
+    localInitialized = true;
+  }
+  return localValue;
 }
 
-export async function resolveUnifiedApiUpstreamBaseUrl(req: NextRequest): Promise<string> {
+function getProbeMode(): 'force_on' | 'force_off' | 'auto' {
+  const raw = process.env.UNIFIED_API_LOCAL_PROBE;
+  if (!probeModeInitialized || raw !== probeModeRaw) {
+    probeModeRaw = raw;
+    probeMode = parseEnvSwitch01('UNIFIED_API_LOCAL_PROBE');
+    probeModeInitialized = true;
+  }
+  return probeMode;
+}
+
+export function resolveUnifiedApiUpstreamBaseUrl(req: NextRequest): string | Promise<string> {
   const fallback = getFallbackBaseUrl();
   if (!shouldEnableLocalProbe(req)) return fallback;
 

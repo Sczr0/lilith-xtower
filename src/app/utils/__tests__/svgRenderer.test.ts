@@ -507,15 +507,31 @@ describe('SVGRenderer resource & font cache cleanup', () => {
     ].join('');
     const bigFontBytes = new Uint8Array(20_000).fill(65);
 
+    // 伪造响应对象，避免 Buffer 被置空后 undici 读取响应体时依赖全局 Buffer
+    const cssResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/css' }),
+      text: async () => css,
+    } as unknown as Response;
+    const fontResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'font/woff2' }),
+      arrayBuffer: async () => bigFontBytes.buffer,
+    } as unknown as Response;
+    const imageBlob = new Blob([new Uint8Array([7, 8])], { type: 'image/png' });
+    const imageResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      blob: async () => imageBlob,
+    } as unknown as Response;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith('.css')) {
-        return new Response(css, { status: 200, headers: { 'content-type': 'text/css' } });
-      }
-      if (url.endsWith('hit.woff2')) {
-        return new Response(bigFontBytes, { status: 200, headers: { 'content-type': 'font/woff2' } });
-      }
-      return new Response(new Uint8Array([7, 8]), { status: 200, headers: { 'content-type': 'image/png' } });
+      if (url.endsWith('.css')) return cssResponse;
+      if (url.endsWith('hit.woff2')) return fontResponse;
+      return imageResponse;
     });
 
     const parseFromStringMock = vi.fn(() => ({
@@ -526,8 +542,15 @@ describe('SVGRenderer resource & font cache cleanup', () => {
       querySelectorAll: () => [{ textContent: 'A' }],
     }));
 
+    const createdBlobs: Blob[] = [];
+    const OriginalBuffer = globalThis.Buffer;
+    const pngBlob = new Blob(['png'], { type: 'image/png' });
     vi.stubGlobal('fetch', fetchMock);
-    const createObjSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-obj');
+    vi.stubGlobal('Buffer', undefined);
+    const createObjSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) createdBlobs.push(obj);
+      return 'blob:mock-obj';
+    });
     const revokeObjSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     vi.stubGlobal('Image', class {
       onload: (() => void) | null = null;
@@ -553,7 +576,16 @@ describe('SVGRenderer resource & font cache cleanup', () => {
         textContent: '',
         width: 0,
         height: 0,
-        getContext: () => null,
+        getContext: () => ({
+          scale: vi.fn(),
+          drawImage: vi.fn(),
+          fillRect: vi.fn(),
+          getImageData: vi.fn(),
+          putImageData: vi.fn(),
+        }),
+        toBlob: (callback: (blob: Blob | null) => void) => {
+          callback(pngBlob);
+        },
       })),
       head: { appendChild: vi.fn() },
     });
@@ -565,14 +597,22 @@ describe('SVGRenderer resource & font cache cleanup', () => {
       '</svg>';
 
     try {
-      await expect(
-        SVGRenderer.renderToImage(svg, {
-          fontPackId: 'source-han-sans-saira-hybrid-5446',
-          baseUrl: 'https://cdn-font-test.example.com',
-          embedFonts: 'data',
-          embedImages: 'object',
-        }),
-      ).rejects.toThrow(/Failed to get canvas context/);
+      const resultBlob = await SVGRenderer.renderToImage(svg, {
+        fontPackId: 'source-han-sans-saira-hybrid-5446',
+        baseUrl: 'https://cdn-font-test.example.com',
+        embedFonts: 'data',
+        embedImages: 'object',
+      });
+      expect(resultBlob.type).toBe('image/png');
+
+      const svgBlob = createdBlobs.find((blob) => blob.type.includes('image/svg+xml'));
+      expect(svgBlob).toBeTruthy();
+      const renderedSvg = await svgBlob!.text();
+      const base64Match = /data:font\/woff2;base64,([A-Za-z0-9+/=]+)/.exec(renderedSvg);
+      expect(base64Match).toBeTruthy();
+      const decodedFont = OriginalBuffer!.from(base64Match![1]!, 'base64');
+      expect(decodedFont.length).toBe(bigFontBytes.length);
+      expect(decodedFont.every((byte) => byte === 65)).toBe(true);
 
       expect(parseFromStringMock).toHaveBeenCalledTimes(1);
       const requestedUrls = fetchMock.mock.calls.map(([u]) => String(u));

@@ -17,6 +17,16 @@ function jsonNoStore(body: unknown, status = 200) {
   })
 }
 
+function isHttpRedirectUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || !value) return false
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 export async function POST(request: NextRequest) {
   if (!isSameOrigin(request)) {
     return jsonNoStore({ message: '跨站请求被拒绝' }, 403)
@@ -74,8 +84,8 @@ export async function POST(request: NextRequest) {
   if (decision === 'deny') {
     void response.body?.cancel?.()
     const location = response.headers.get('location')
-    if (!location) {
-      return jsonNoStore({ message: '上游未返回拒绝跳转地址' }, 502)
+    if (!isHttpRedirectUrl(location)) {
+      return jsonNoStore({ message: '上游未返回有效拒绝跳转地址' }, 502)
     }
     return jsonNoStore({ redirect_url: location })
   }
@@ -86,8 +96,8 @@ export async function POST(request: NextRequest) {
   }
 
   const payload = (await response.json().catch(() => null)) as { redirect_url?: unknown } | null
-  if (typeof payload?.redirect_url !== 'string' || !payload.redirect_url) {
-    return jsonNoStore({ message: '上游未返回授权回调地址' }, 502)
+  if (!isHttpRedirectUrl(payload?.redirect_url)) {
+    return jsonNoStore({ message: '上游未返回有效授权回调地址' }, 502)
   }
 
   return jsonNoStore({ redirect_url: payload.redirect_url })

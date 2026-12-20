@@ -86,4 +86,36 @@ describe('delegation consent BFF', () => {
       redirect_url: 'https://re0auth.test/cb?error=access_denied',
     })
   })
+
+  it('rejects non-http(s) redirect_url from upstream approval payload', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ redirect_url: 'javascript:alert(1)' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    )
+
+    const response = await POST(request({ request_id: REQUEST_ID, decision: 'approve' }))
+    expect(response.status).toBe(502)
+    await expect(response.json()).resolves.toEqual({ message: '上游未返回有效授权回调地址' })
+  })
+
+  it('rejects non-http(s) Location from upstream deny response', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(null, {
+          status: 307,
+          headers: { location: 'javascript:alert(1)' },
+        }),
+      ),
+    )
+
+    const response = await POST(request({ request_id: REQUEST_ID, decision: 'deny' }))
+    expect(response.status).toBe(502)
+    await expect(response.json()).resolves.toEqual({ message: '上游未返回有效拒绝跳转地址' })
+  })
 })

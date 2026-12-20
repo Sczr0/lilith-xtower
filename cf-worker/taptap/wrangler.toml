@@ -4,6 +4,7 @@
 name = "taptap-flow"
 main = "src/index.ts"
 compatibility_date = "2025-09-01"
+workers_dev = false
 
 # zone 必须是实际承载流量的那个（见 cloudflare.config.ts 的说明）。
 [[routes]]

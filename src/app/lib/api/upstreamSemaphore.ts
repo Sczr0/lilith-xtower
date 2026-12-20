@@ -88,14 +88,35 @@ export function createSemaphore(maxConcurrent: number, options?: { maxQueue?: nu
     active -= 1;
   }
 
-  /** 在闸门内执行任务：无论成功或抛错都会释放名额。 */
-  async function run<T>(task: () => Promise<T>, runOptions?: { signal?: AbortSignal }): Promise<T> {
-    await acquire(runOptions?.signal);
+  function executeTask<T>(task: () => Promise<T>): Promise<T> {
+    let result: Promise<T>;
     try {
-      return await task();
-    } finally {
+      result = task();
+    } catch (error) {
       release();
+      return Promise.reject(error);
     }
+    return result.then(
+      (value) => {
+        release();
+        return value;
+      },
+      (error) => {
+        release();
+        throw error;
+      },
+    );
+  }
+
+  /** 在闸门内执行任务：无论成功或抛错都会释放名额。 */
+  function run<T>(task: () => Promise<T>, runOptions?: { signal?: AbortSignal }): Promise<T> {
+    const signal = runOptions?.signal;
+    if (signal?.aborted) return Promise.reject(createAbortError(signal));
+    if (active < maxConcurrent) {
+      active += 1;
+      return executeTask(task);
+    }
+    return acquire(signal).then(() => executeTask(task));
   }
 
   return { run };

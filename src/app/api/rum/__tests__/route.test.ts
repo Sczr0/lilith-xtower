@@ -18,18 +18,19 @@ describe('POST /api/rum', () => {
   });
 
   it('uses module-scoped Logger without per-request flush', async () => {
+    const body = {
+      name: 'LCP',
+      value: 1200,
+      rating: 'good',
+      path: '/',
+    };
     const res = await POST({
       headers: new Headers({
         'content-type': 'application/json',
         'x-forwarded-for': '203.0.113.11',
         'user-agent': 'Vitest',
       }),
-      json: async () => ({
-        name: 'LCP',
-        value: 1200,
-        rating: 'good',
-        path: '/',
-      }),
+      text: async () => JSON.stringify(body),
     } as never);
 
     expect(res.status).toBe(204);
@@ -38,23 +39,37 @@ describe('POST /api/rum', () => {
       expect.objectContaining({ name: 'LCP', value: 1200 }),
     );
     expect(sharedLog.flush).not.toHaveBeenCalled();
+    expect(loggerCtorMock).not.toHaveBeenCalled();
   });
 
   it('drops rate-limited requests before reading JSON', async () => {
-    const jsonSpy = vi.fn(async () => ({ name: 'LCP', value: 100 }));
+    const textSpy = vi.fn(async () => JSON.stringify({ name: 'LCP', value: 100 }));
     for (let i = 0; i < 60; i += 1) {
       await POST({
         headers: new Headers({ 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.222' }),
-        json: async () => ({ name: 'LCP', value: 100 }),
+        text: async () => JSON.stringify({ name: 'LCP', value: 100 }),
       } as never);
     }
+    expect(sharedLog.info).toHaveBeenCalledTimes(60);
 
     const blocked = await POST({
       headers: new Headers({ 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.222' }),
-      json: jsonSpy,
+      text: textSpy,
     } as never);
 
     expect(blocked.status).toBe(204);
-    expect(jsonSpy).not.toHaveBeenCalled();
+    expect(textSpy).not.toHaveBeenCalled();
+    expect(sharedLog.info).toHaveBeenCalledTimes(60);
+    expect(loggerCtorMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized JSON bodies with 413', async () => {
+    const res = await POST({
+      headers: new Headers({ 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.223' }),
+      text: async () => 'x'.repeat(70 * 1024),
+    } as never);
+
+    expect(res.status).toBe(413);
+    expect(sharedLog.info).not.toHaveBeenCalled();
   });
 });

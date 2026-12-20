@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { sharedLog } = vi.hoisted(() => ({
-  sharedLog: { info: vi.fn(), flush: vi.fn().mockResolvedValue(undefined) },
-}));
+const { sharedLog, loggerCtorMock } = vi.hoisted(() => {
+  const sharedLog = { info: vi.fn(), flush: vi.fn().mockResolvedValue(undefined) };
+  const loggerCtorMock = vi.fn(function () { return sharedLog; });
+  return { sharedLog, loggerCtorMock };
+});
 
 vi.mock('next-axiom', () => ({
   // 注意：实现必须用普通函数（`new Logger()` 场景下箭头函数不是构造器）
-  Logger: vi.fn(function () { return sharedLog; }),
+  Logger: loggerCtorMock,
 }));
 
 import { POST } from '../route';
@@ -23,7 +25,7 @@ function makeRequest(payload: unknown, extraHeaders: Record<string, string> = {}
         return extraHeaders[lower] ?? null;
       },
     },
-    json: async () => payload,
+    text: async () => JSON.stringify(payload),
   } as never;
 }
 
@@ -65,6 +67,7 @@ describe('POST /api/report', () => {
         expect.objectContaining({ type: 'fetch', url: '/api/x', status: 500 }),
       ]),
     }));
+    expect(loggerCtorMock).not.toHaveBeenCalled();
   });
 
   it('事件数超过上限时只保留最近 50 条', async () => {
@@ -120,7 +123,9 @@ describe('POST /api/report', () => {
   });
 
   it('超限 IP 在解析 JSON 之前直接返回 204，且不阻塞 flush', async () => {
-    for (let i = 0; i < 60; i += 1) allowReport('203.0.113.250');
+    for (let i = 0; i < 60; i += 1) {
+      expect(allowReport('203.0.113.250')).toBe(true);
+    }
     const jsonSpy = vi.fn(async () => ({ kind: 'error', message: 'boom' }));
     const res = await POST({
       headers: new Headers({ 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.250' }),
@@ -134,11 +139,15 @@ describe('POST /api/report', () => {
   it('异常 payload 不抛错（吞错返回 204）', async () => {
     const res = await POST({
       headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
-      json: async () => {
-        throw new Error('bad json');
-      },
+      text: async () => '{bad json',
     } as never);
     expect(res.status).toBe(204);
+  });
+
+  it('超大请求体返回 413 且不写入日志', async () => {
+    const res = await POST(makeRequest({ kind: 'error', message: 'x'.repeat(70 * 1024) }));
+    expect(res.status).toBe(413);
+    expect(lastLogInfo()).not.toHaveBeenCalled();
   });
 });
 

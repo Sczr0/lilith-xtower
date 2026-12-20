@@ -108,6 +108,7 @@ export function BnImageGenerator({
       setPngUrl(url);
     } catch (err) {
       if (!mountedRef.current || seq !== renderSeqRef.current) return;
+      clearRender();
       const message = err instanceof Error ? err.message : '生成失败';
       setError(message);
     }

@@ -14,7 +14,31 @@ export { TapTapFlow };
 
 const CREATE_PATH = '/api/auth/qrcode';
 const STATUS_RE = /^\/api\/auth\/qrcode\/([^/]+)\/status$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_PROXY_BASE = 'https://seekend.xtower.site/api/v1';
+const RATE_WINDOW_MS = 60_000;
+const RATE_LIMITS = { create: 30, status: 240 } as const;
+const RATE_BUCKET_MAX = 5000;
+const UNKNOWN_IP_MULTIPLIER = 10;
+const rateBuckets = new Map<string, { windowStart: number; count: number }>();
+
+function allowRequest(ip: string, action: 'create' | 'status'): boolean {
+  const limit = ip === 'unknown' ? RATE_LIMITS[action] * UNKNOWN_IP_MULTIPLIER : RATE_LIMITS[action];
+  const now = Date.now();
+  const key = `${action}:${ip}`;
+  const bucket = rateBuckets.get(key);
+  if (bucket && now - bucket.windowStart < RATE_WINDOW_MS) {
+    if (bucket.count >= limit) return false;
+    bucket.count += 1;
+    return true;
+  }
+  if (rateBuckets.size >= RATE_BUCKET_MAX) {
+    const oldestKey = rateBuckets.keys().next().value;
+    if (oldestKey !== undefined) rateBuckets.delete(oldestKey);
+  }
+  rateBuckets.set(key, { windowStart: now, count: 1 });
+  return true;
+}
 /** 透传回源的超时（与源站上游超时一致），避免上游挂住时 Worker 无限等待。 */
 const PROXY_TIMEOUT_MS = 15_000;
 /** 不应转发给上游的逐跳头 / CF 私有头。 */
@@ -40,6 +64,8 @@ const STRIPPED_PROXY_HEADERS = [
   'x-forwarded-proto',
   'x-forwarded-host',
   'x-real-ip',
+  'cookie',
+  'authorization',
 ];
 const EDGE_HEADER = 'X-TapTap-Edge';
 const JSON_HEADERS = {
@@ -80,8 +106,14 @@ async function proxyToSeekend(request: Request, env: Env): Promise<Response> {
       headers,
       body,
       signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
+      redirect: 'manual',
     });
+    if (res.status >= 300 && res.status < 400) {
+      void res.body?.cancel();
+      return problem(502, 'UPSTREAM_ERROR', '上游返回重定向', 'Upstream Error');
+    }
     const out = new Headers(res.headers);
+    out.delete('set-cookie');
     out.set(EDGE_HEADER, 'proxy');
     out.set('Server-Timing', serverTiming({ proxy: performance.now() - t0 }));
     return new Response(res.body, { status: res.status, headers: out });
@@ -150,6 +182,17 @@ async function handleStatus(env: Env, qrId: string): Promise<Response> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const matched = STATUS_RE.exec(url.pathname);
+    const isCreate = url.pathname === CREATE_PATH && request.method === 'POST';
+    const isStatus = matched !== null && request.method === 'GET';
+    if (!isCreate && !isStatus) {
+      return problem(404, 'NOT_FOUND', 'Not Found', 'Not Found');
+    }
+
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    if (!allowRequest(ip, isCreate ? 'create' : 'status')) {
+      return problem(429, 'RATE_LIMITED', '请求过于频繁，请稍后重试', 'Too Many Requests');
+    }
 
     // 分流：proxy 模式，或请求来自国内（CN）→ 透传 seekend，保持「国内走原链路」。
     const country = (request as { cf?: { country?: string } }).cf?.country;
@@ -161,15 +204,17 @@ export default {
       return proxyToSeekend(request, env);
     }
 
-    if (url.pathname === CREATE_PATH && request.method === 'POST') {
+    if (isCreate) {
       return handleCreate(request, env);
     }
-    const matched = STATUS_RE.exec(url.pathname);
-    if (matched && request.method === 'GET') {
+    if (matched) {
       let qrId: string;
       try {
         qrId = decodeURIComponent(matched[1]);
       } catch {
+        return problem(400, 'VALIDATION_FAILED', '非法的二维码 ID', 'Validation Failed');
+      }
+      if (!UUID_RE.test(qrId)) {
         return problem(400, 'VALIDATION_FAILED', '非法的二维码 ID', 'Validation Failed');
       }
       return handleStatus(env, qrId);

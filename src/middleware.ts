@@ -1,8 +1,7 @@
 import type { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
 
-import { buildContentSecurityPolicy } from './src/app/lib/security/csp';
-import { AUTH_SESSION_COOKIE_NAME } from './src/app/lib/constants/cookies';
+import { buildContentSecurityPolicy } from './app/lib/security/csp';
+import { AUTH_SESSION_COOKIE_NAME } from './app/lib/constants/cookies';
 
 type HtmlCacheDecisionInput = {
   pathname: string;
@@ -61,27 +60,64 @@ export function decideHtmlCacheControl(input: HtmlCacheDecisionInput): string {
     : 'private, no-store, max-age=0';
 }
 
-export function middleware(request: NextRequest) {
-  const response = NextResponse.next();
+const PRIVATE_NO_STORE = 'private, no-store, max-age=0';
 
-  response.headers.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
-  response.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-  response.headers.set('Cross-Origin-Resource-Policy', 'same-site');
-  response.headers.set('X-Content-Type-Options', 'nosniff');
-  response.headers.set('X-Frame-Options', 'SAMEORIGIN');
-  response.headers.set(
-    'Permissions-Policy',
+const BASE_HEADER_ENTRIES: Record<string, string> = {
+  'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-site',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Permissions-Policy':
     'accelerometer=(), autoplay=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()',
-  );
-  response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'x-middleware-next': '1',
+};
 
-  if (shouldApplyHtmlCache(request)) {
-    const pathname = request.nextUrl.pathname;
-    const hasSession = request.cookies.get(AUTH_SESSION_COOKIE_NAME) !== undefined;
-    response.headers.set('Cache-Control', decideHtmlCacheControl({ pathname, hasSession }));
+function buildResponseHeaders(cacheControl?: string): Headers {
+  const headers = new Headers(BASE_HEADER_ENTRIES);
+  if (cacheControl) headers.set('Cache-Control', cacheControl);
+  return headers;
+}
+
+// 无 body 且不含运行时可能改写的响应头，可按策略复用
+function createSharedResponse(headers: Headers): Response {
+  // 运行时改写 set-cookie/Location/rewrite 时会污染共享实例
+  if (
+    headers.has('set-cookie') ||
+    headers.has('location') ||
+    headers.has('x-middleware-rewrite')
+  ) {
+    throw new Error('共享中间件响应不得包含可变响应头');
   }
+  return new Response(null, { headers });
+}
 
-  return response;
+const BASE_RESPONSE = createSharedResponse(buildResponseHeaders());
+const PRIVATE_RESPONSE = createSharedResponse(buildResponseHeaders(PRIVATE_NO_STORE));
+const PUBLIC_PATH_RESPONSES = new Map<string, Response>(
+  Object.entries(PUBLIC_HTML_CACHE).map(([pathname, cacheControl]) => [
+    pathname,
+    createSharedResponse(buildResponseHeaders(cacheControl)),
+  ]),
+);
+
+export function middleware(request: NextRequest) {
+  const method = request.method;
+  if (method === 'GET' || method === 'HEAD') {
+    const pathname = request.nextUrl.pathname;
+    if (!pathname.includes('.')) {
+      const publicResponse = PUBLIC_PATH_RESPONSES.get(pathname);
+      if (publicResponse) {
+        const hasSession = request.cookies.get(AUTH_SESSION_COOKIE_NAME) !== undefined;
+        return hasSession ? PRIVATE_RESPONSE : publicResponse;
+      }
+      if ((request.headers.get('accept') || '').includes('text/html')) {
+        return PRIVATE_RESPONSE;
+      }
+    }
+  }
+  return BASE_RESPONSE;
 }
 
 export const config = {

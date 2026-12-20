@@ -3,13 +3,13 @@ import crypto from 'crypto';
 const cachedJsonPayloads = new WeakMap<object, { body: string; etag: string }>();
 
 export function computeWeakEtag(payload: string | Buffer): string {
-  const hash = crypto.createHash('sha1').update(payload).digest('base64url');
+  const hash = crypto.hash('sha256', payload, 'base64url');
   return `W/"${hash}"`;
 }
 
 /**
  * 缓存同一内存对象引用对应的 JSON 序列化文本与弱 ETag，
- * 避免缓存命中与 304 响应时每次请求都重复执行 JSON.stringify + SHA-1。
+ * 避免缓存命中与 304 响应时每次请求都重复执行 JSON.stringify + 哈希。
  */
 export function getCachedJsonPayload(data: object): { body: string; etag: string } {
   const cached = cachedJsonPayloads.get(data);
@@ -31,17 +31,29 @@ export function getCachedJsonPayload(data: object): { body: string; etag: string
 export function isEtagFresh(ifNoneMatch: string | null, etag: string): boolean {
   if (!ifNoneMatch) return false;
 
-  // 通配符
-  if (ifNoneMatch.trim() === '*') return true;
+  const trimmed = ifNoneMatch.trim();
+  if (trimmed === '*') return true;
+  if (trimmed === etag) return true;
 
-  // 规范化：去空白、拆多值
-  const tags = ifNoneMatch.replace(/\s/g, '').split(',');
-  const normalizedEtag = normalizeEtagValue(etag);
+  const at = trimmed.indexOf(etag);
+  if (at !== -1) {
+    let before = at - 1;
+    while (before >= 0 && trimmed.charCodeAt(before) <= 32) before -= 1;
+    if (before < 0 || trimmed.charCodeAt(before) === 44) {
+      let after = at + etag.length;
+      while (after < trimmed.length && trimmed.charCodeAt(after) <= 32) after += 1;
+      if (after >= trimmed.length || trimmed.charCodeAt(after) === 44) return true;
+    }
+  }
 
-  return tags.some((tag) => {
-    const normalizedTag = normalizeEtagValue(tag);
-    return normalizedTag === normalizedEtag;
-  });
+  let normalizedEtag: string | null = null;
+  for (const tag of trimmed.split(',')) {
+    const normalizedTag = tag.trim();
+    if (normalizedTag === etag) return true;
+    if (normalizedEtag === null) normalizedEtag = normalizeEtagValue(etag);
+    if (normalizeEtagValue(normalizedTag) === normalizedEtag) return true;
+  }
+  return false;
 }
 
 /** 规范化 ETag 值：去掉 W/ 前缀和引号，统一强弱比较 */

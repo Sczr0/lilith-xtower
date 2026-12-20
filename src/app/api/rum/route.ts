@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
-import { Logger } from 'next-axiom';
 
+import { getAxiomLogger } from '@/app/lib/api/axiomLogger';
 import { resolveClientIp, slidingWindowAllow } from '@/app/lib/api/rateLimit';
+import { readJsonBodyLimited } from '@/app/lib/api/readJsonBody';
 
 export const runtime = "nodejs";
 
@@ -12,7 +13,7 @@ const RUM_RATE_LIMIT = 60;
 const RUM_RATE_WINDOW_MS = 60_000;
 
 // 模块级单实例 Logger，保留 next-axiom 内置 1s 批处理聚合，避免每请求建连接 + 定时器
-const logger = new Logger();
+const logger = getAxiomLogger();
 
 export async function POST(req: NextRequest) {
   // 限流先于一切解析：超限直接 204，保持 sendBeacon 快速返回语义
@@ -25,7 +26,9 @@ export async function POST(req: NextRequest) {
     if (!contentType.includes("application/json")) {
       return new Response("Bad Request", { status: 400 });
     }
-    const raw = await req.json();
+    const body = await readJsonBodyLimited(req);
+    if (!body.ok) return new Response("Payload Too Large", { status: 413 });
+    const raw = body.value;
 
     // 基本字段校验与瘦身
     const cleaned = (() => {

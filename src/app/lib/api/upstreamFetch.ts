@@ -12,7 +12,7 @@
  * 落在默认保活窗口内，跨洋 TCP/TLS 连接在轮询期间会被复用。
  *
  * 语义：
- * - 超时后以 AbortError 拒绝，调用方沿用既有的 /aborted|abort/i 判定返回 504/502；
+ * - 超时后以 TimeoutError（DOMException，消息含 aborted）拒绝，调用方沿用既有的 /aborted|abort/i 判定返回 504/502；
  * - 调用方已有 signal 时通过 AbortSignal.any 叠加，任一 abort 即中断。
  */
 

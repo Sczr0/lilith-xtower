@@ -67,4 +67,22 @@ describe('GET /api/proxy/image', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store');
     expect(cancelMock).toHaveBeenCalledTimes(1);
   });
+
+  it('maps upstream 3xx redirects to 502 without exposing Location', async () => {
+    const cancelMock = vi.fn(async () => {});
+    globalThis.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 302,
+      headers: new Headers({ Location: 'https://evil.example/steal.png' }),
+      body: { cancel: cancelMock },
+    })) as unknown as typeof fetch;
+
+    const { GET } = await import('../route');
+    const res = await GET(createReq('http://localhost/api/proxy/image?url=https://somnia.xtower.site/redirect.png'));
+
+    expect(res.status).toBe(502);
+    expect(res.headers.get('location')).toBeNull();
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+  });
 });

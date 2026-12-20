@@ -4,10 +4,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { RksHistoryPanel } from '../RksHistoryPanel';
 
-const { chartRenderMock, getRksHistoryMock } = vi.hoisted(() => ({
+const { chartRenderMock, getRksHistoryMock, formatFixedNumberMock } = vi.hoisted(() => ({
   chartRenderMock: vi.fn(),
   getRksHistoryMock: vi.fn(),
+  formatFixedNumberMock: vi.fn(),
 }));
+
+vi.mock('../../lib/utils/number', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/utils/number')>();
+  return {
+    ...actual,
+    formatFixedNumber: (...args: Parameters<typeof actual.formatFixedNumber>) => {
+      formatFixedNumberMock(...args);
+      return actual.formatFixedNumber(...args);
+    },
+  };
+});
 
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ isAuthenticated: true }),
@@ -65,8 +77,10 @@ describe('RksHistoryPanel memoization', () => {
     await waitFor(() => {
       expect(screen.getByTestId('mock-echarts')).toBeTruthy();
     });
+    await act(async () => {});
 
     const rendersBeforeTyping = chartRenderMock.mock.calls.length;
+    const panelFormatCallsBeforeTyping = formatFixedNumberMock.mock.calls.length;
 
     const input = screen.getByLabelText('search');
     await act(async () => {
@@ -75,6 +89,15 @@ describe('RksHistoryPanel memoization', () => {
       fireEvent.change(input, { target: { value: 'abc' } });
     });
 
+    expect(chartRenderMock).toHaveBeenCalledTimes(rendersBeforeTyping);
+    expect(formatFixedNumberMock).toHaveBeenCalledTimes(panelFormatCallsBeforeTyping);
+
+    // 面板自身状态更新（展开记录）会重渲染面板，但不应触发图表重渲染
+    const expandButton = screen.getByRole('button', { name: /RKS 变化记录/ });
+    await act(async () => {
+      fireEvent.click(expandButton);
+    });
+    expect(formatFixedNumberMock.mock.calls.length).toBeGreaterThan(panelFormatCallsBeforeTyping);
     expect(chartRenderMock).toHaveBeenCalledTimes(rendersBeforeTyping);
   });
 });

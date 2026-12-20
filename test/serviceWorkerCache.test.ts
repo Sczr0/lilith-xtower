@@ -20,7 +20,7 @@ import { describe, expect, it, vi } from 'vitest';
  */
 
 const SW_SOURCE = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-const MIDDLEWARE_SOURCE = readFileSync(new URL('../middleware.ts', import.meta.url), 'utf8');
+const MIDDLEWARE_SOURCE = readFileSync(new URL('../src/middleware.ts', import.meta.url), 'utf8');
 const ORIGIN = 'https://example.com';
 
 /**

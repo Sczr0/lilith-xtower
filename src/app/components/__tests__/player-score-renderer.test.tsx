@@ -40,11 +40,18 @@ describe('PlayerScoreRenderer', () => {
       JSON.stringify([{ id: 's1', song_name: 'Chronostasis', score: 1000000, acc: 100, difficulty: 'IN' }]),
     );
     vi.stubGlobal('alert', vi.fn());
-    vi.stubGlobal('URL', {
-      ...URL,
-      createObjectURL: vi.fn(() => 'blob:rendered-png'),
-      revokeObjectURL: vi.fn(),
-    });
+    const createObjectURLMock = vi.fn(() => 'blob:rendered-png');
+    const revokeObjectURLMock = vi.fn();
+    vi.stubGlobal(
+      'URL',
+      new Proxy(URL, {
+        get(target, prop, receiver) {
+          if (prop === 'createObjectURL') return createObjectURLMock;
+          if (prop === 'revokeObjectURL') return revokeObjectURLMock;
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+    );
   });
 
   afterEach(() => {
@@ -88,7 +95,9 @@ describe('PlayerScoreRenderer', () => {
 
   it('re-enables render button when rendering and fallback both fail', async () => {
     generateUserBnSVGMock.mockResolvedValueOnce('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
-    renderToImageMock.mockRejectedValue(new Error('canvas failure'));
+    renderToImageMock
+      .mockRejectedValueOnce(new Error('canvas failure'))
+      .mockRejectedValueOnce(new Error('canvas failure'));
     generateUserBnImageMock.mockRejectedValueOnce(new Error('fallback failure'));
 
     render(<PlayerScoreRenderer />);

@@ -11,38 +11,92 @@ export function createDedupedCache<T>(config: {
   maxSize?: number;
   onError?: (err: unknown) => void;
 }) {
-  const valueCache = new Map<string, { data: T; ts: number }>();
-  const pendingCache = new Map<string, Promise<T>>();
+  type CacheEntry = {
+    key: string;
+    data: T;
+    ts: number;
+    prev: CacheEntry | null;
+    next: CacheEntry | null;
+  };
 
-  /** 命中时重插以刷新 LRU 顺序（仅配置 maxSize 时有意义） */
-  const touch = (key: string) => {
-    if (!config.maxSize) return;
+  const ttlMs = config.ttlMs;
+  const maxSize = config.maxSize;
+  const onError = config.onError;
+  const valueCache = new Map<string, CacheEntry>();
+  const pendingCache = new Map<string, Promise<T>>();
+  let oldest: CacheEntry | null = null;
+  let newest: CacheEntry | null = null;
+
+  const detach = (entry: CacheEntry) => {
+    if (entry.prev) entry.prev.next = entry.next;
+    else oldest = entry.next;
+    if (entry.next) entry.next.prev = entry.prev;
+    else newest = entry.prev;
+    entry.prev = null;
+    entry.next = null;
+  };
+
+  const remove = (key: string) => {
     const entry = valueCache.get(key);
-    if (entry === undefined) return;
+    if (!entry) return;
+    detach(entry);
     valueCache.delete(key);
+  };
+
+  const store = (key: string, data: T) => {
+    const existing = valueCache.get(key);
+    if (existing) {
+      detach(existing);
+      valueCache.delete(key);
+    }
+    if (maxSize) {
+      while (valueCache.size >= maxSize && oldest) {
+        const victim = oldest;
+        detach(victim);
+        valueCache.delete(victim.key);
+      }
+    }
+    const entry: CacheEntry = { key, data, ts: Date.now(), prev: newest, next: null };
+    if (newest) newest.next = entry;
+    else oldest = entry;
+    newest = entry;
     valueCache.set(key, entry);
   };
 
-  /** 容量满时淘汰最久未使用的条目（Map 迭代顺序的第一个） */
-  const evictOldest = () => {
-    if (!config.maxSize) return;
-    while (valueCache.size >= config.maxSize) {
-      const firstKey = valueCache.keys().next().value;
-      if (firstKey === undefined) break;
-      valueCache.delete(firstKey);
-    }
-  };
-
   return {
+    /** 同步命中检查，避免热路径为缓存命中分配 Promise；未命中返回 undefined */
+    peek(key: string): T | undefined {
+      const entry = valueCache.get(key);
+      if (entry && Date.now() - entry.ts < ttlMs) {
+        if (maxSize && entry !== newest) {
+          detach(entry);
+          entry.prev = newest;
+          entry.next = null;
+          if (newest) newest.next = entry;
+          else oldest = entry;
+          newest = entry;
+        }
+        return entry.data;
+      }
+      return undefined;
+    },
+
     /**
      * 通过 key 获取数据，命中缓存直接返回，否则调用 fetcher 并防并发重复
      */
-    async get(key: string, fetcher: () => Promise<T>): Promise<T> {
+    get(key: string, fetcher: () => Promise<T>): Promise<T> {
       // 1. 有效缓存命中
       const valueEntry = valueCache.get(key);
-      if (valueEntry && Date.now() - valueEntry.ts < config.ttlMs) {
-        touch(key);
-        return valueEntry.data;
+      if (valueEntry && Date.now() - valueEntry.ts < ttlMs) {
+        if (maxSize && valueEntry !== newest) {
+          detach(valueEntry);
+          valueEntry.prev = newest;
+          valueEntry.next = null;
+          if (newest) newest.next = valueEntry;
+          else oldest = valueEntry;
+          newest = valueEntry;
+        }
+        return Promise.resolve(valueEntry.data);
       }
 
       // 2. 已有相同 key 的进行中请求 → 共享 promise（防击穿核心）
@@ -54,18 +108,23 @@ export function createDedupedCache<T>(config: {
         // 注意：此处不可递归重试 —— N 个并发调用共享同一个失败 promise 时，
         // 递归会退化成「一代一个 fetch」的串行重试，把上游一次故障放大成 N 次回源
         // （公开代理在 404/409 等确定性错误上也会抛错，故必然触发）。
-        return await pending;
+        return pending;
       }
 
       // 3. 发起新请求
-      const promise = fetcher()
+      let initial: Promise<T>;
+      try {
+        initial = fetcher();
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      const promise = initial
         .then((data) => {
-          evictOldest();
-          valueCache.set(key, { data, ts: Date.now() });
+          store(key, data);
           return data;
         })
         .catch((err) => {
-          config.onError?.(err);
+          onError?.(err);
           throw err;
         })
         .finally(() => {
@@ -78,12 +137,14 @@ export function createDedupedCache<T>(config: {
 
     /** 主动清除指定 key */
     invalidate(key: string): void {
-      valueCache.delete(key);
+      remove(key);
     },
 
     /** 清除所有缓存（不中断正在进行的请求） */
     clear(): void {
       valueCache.clear();
+      oldest = null;
+      newest = null;
     },
   };
 }

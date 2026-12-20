@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
-import { Logger } from 'next-axiom';
+import { getAxiomLogger } from '@/app/lib/api/axiomLogger';
 import { resolveClientIp } from '@/app/lib/api/rateLimit';
+import { readJsonBodyLimited } from '@/app/lib/api/readJsonBody';
 import { allowReport } from './allowReport';
 
 export const runtime = 'nodejs';
@@ -17,7 +18,7 @@ const MAX_STR = 1000;
 const MAX_STACK = 8000;
 
 // 模块级单实例 Logger，沿用 next-axiom 内置批处理，避免每请求同步 flush 阻塞响应
-const logger = new Logger();
+const logger = getAxiomLogger();
 
 export async function POST(req: NextRequest) {
   // 先做限流再解析 JSON，防止大量无效 payload 消耗 CPU/内存而不计入限流配额
@@ -31,7 +32,9 @@ export async function POST(req: NextRequest) {
     if (!contentType.includes('application/json')) {
       return new Response('Bad Request', { status: 400 });
     }
-    const raw = await req.json();
+    const body = await readJsonBodyLimited(req);
+    if (!body.ok) return new Response('Payload Too Large', { status: 413 });
+    const raw = body.value;
 
     // 字段校验与瘦身（镜像 rum 路由的清洗风格，所有字段逐项截断）
     const cleaned = (() => {

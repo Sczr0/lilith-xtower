@@ -327,10 +327,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       try {
         setAuthState((prev) => ({ ...prev, isLoading: true, error: null }));
 
-        // Cap 验证码 token：调用方（手动/API/平台登录等）未显式携带时，
-        // 统一等待页面加载时已启动的后台解题结果（getCapToken 为模块级缓存，
-        // 多次调用等待同一 Promise）。否则在 CAP_SECRET_KEY 强制校验模式下，
-        // 未携带 token 的登录请求会被服务端直接拒绝（403 CAP_FAILED）。
+        // Cap 校验当前未接入登录接口；未初始化 Cap 时 getCapToken 直接返回 undefined。
         const resolvedCapToken = capToken ?? (await getCapToken());
 
         const taptapVersion = AuthStorage.getTapTapVersion();

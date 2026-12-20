@@ -64,12 +64,6 @@ export function PlayerScoreRenderer() {
       isMountedRef.current = false;
     };
   }, []);
-  useEffect(() => {
-    return () => {
-      if (resultImage) URL.revokeObjectURL(resultImage);
-    };
-  }, [resultImage]);
-
   // 表单输入状态
   const [songName, setSongName] = useState('');
   const [songScore, setSongScore] = useState('');

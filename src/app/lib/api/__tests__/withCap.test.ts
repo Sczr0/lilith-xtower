@@ -143,6 +143,33 @@ describe('verifyCapToken', () => {
       expect(fetchMock).toHaveBeenCalledTimes(8);
     });
 
+    it('swallows rejections from cancelling non-ok response bodies', async () => {
+      const cancelFiveHundred = vi.fn(() => Promise.reject(new Error('cancel failed')));
+      stubFetch(
+        async () =>
+          ({
+            ok: false,
+            status: 503,
+            body: { cancel: cancelFiveHundred },
+          }) as unknown as Response,
+      );
+      expect(await verifyCapToken('token')).toEqual({ ok: false, reason: 'upstream_error' });
+      expect(cancelFiveHundred).toHaveBeenCalledTimes(1);
+
+      const cancelFourHundred = vi.fn(() => Promise.reject(new Error('cancel failed')));
+      stubFetch(
+        async () =>
+          ({
+            ok: false,
+            status: 400,
+            body: { cancel: cancelFourHundred },
+          }) as unknown as Response,
+      );
+      expect(await verifyCapToken('token')).toEqual({ ok: false, reason: 'invalid_token' });
+      expect(cancelFourHundred).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+    });
+
     it('counts 5xx toward the circuit breaker and degrades only after it opens', async () => {
       stubFetch(async () => new Response('upstream boom', { status: 503 }));
 

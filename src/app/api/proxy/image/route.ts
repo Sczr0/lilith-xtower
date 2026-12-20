@@ -33,6 +33,7 @@ function errorJson(message: string, status: number, extra?: Record<string, unkno
   );
 }
 
+
 export async function GET(req: NextRequest) {
   const rawUrl = req.nextUrl.searchParams.get('url');
   if (!rawUrl) return errorJson('缺少 url 参数', 400);
@@ -67,15 +68,15 @@ export async function GET(req: NextRequest) {
     });
 
     if (!upstream.ok) {
-      void upstream.body?.cancel();
-      return errorJson('上游图片请求失败', upstream.status >= 500 ? 502 : upstream.status, {
-        status: upstream.status,
-      });
+      void upstream.body?.cancel?.().catch?.(() => {});
+      const isRedirect = upstream.status >= 300 && upstream.status < 400;
+      const failureStatus = isRedirect || upstream.status >= 500 ? 502 : upstream.status;
+      return errorJson('上游图片请求失败', failureStatus, { status: upstream.status });
     }
 
     const contentType = upstream.headers.get('content-type');
     if (!isImageContentType(contentType)) {
-      void upstream.body?.cancel();
+      void upstream.body?.cancel?.().catch?.(() => {});
       return errorJson('上游返回非图片内容', 415, { contentType });
     }
 

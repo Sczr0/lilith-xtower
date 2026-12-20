@@ -83,27 +83,13 @@ const nextConfig: NextConfig = {
     return {
       beforeFiles: [],
       afterFiles: [],
-      fallback: [
-        // 说明：/api/* 的统一转发由 app/api/[...path]/route.ts 承担（带前缀白名单）。
-        // 这里不再配置 /api/:path* 泛匹配，避免绕过白名单形成全量代理面。
-        {
-          source: "/health",
-          destination: "https://seekend.xtower.site/health",
-        },
-      ],
+      // 说明：/api/* 统一由 app/api/[...path]/route.ts 代理（带前缀白名单），
+      // /health 由 app/health/route.ts 脱敏代理，避免外部 rewrite 透传会话 Cookie。
+      fallback: [],
     };
   },
   async headers() {
     return [
-      {
-        source: "/health",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "no-store, no-cache, must-revalidate",
-          },
-        ],
-      },
       {
         // 排除由路由按响应状态自行下发 Cache-Control 的接口（成功 public / 失败 no-store），
         // 避免 Next config headers() 覆盖路由层设置并把错误响应一起缓存（如 LILITH-XTOWER-Z）。

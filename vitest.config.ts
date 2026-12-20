@@ -4,6 +4,7 @@ import path from 'path';
 export default defineConfig({
   test: {
     environment: 'node',
+    setupFiles: ['test/setup-jsdom-storage.ts'],
     // cf-worker 是独立的 Cloudflare Worker 子包：用自己的 vitest 配置（含 workers pool）与依赖运行，不并入主套件。
     exclude: ['**/node_modules/**', '**/dist/**', 'cf-worker/**'],
     /**

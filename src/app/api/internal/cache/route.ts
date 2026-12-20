@@ -104,7 +104,9 @@ export async function POST(request: NextRequest) {
   const results: { target: string; ok: boolean; error?: string }[] = [];
 
   for (const tag of tags) {
-    const handler = TAG_HANDLERS[tag];
+    const handler = Object.prototype.hasOwnProperty.call(TAG_HANDLERS, tag)
+      ? TAG_HANDLERS[tag]
+      : undefined;
     if (!handler) {
       results.push({ target: `tag:${tag}`, ok: false, error: 'unknown tag' });
       continue;

@@ -166,7 +166,9 @@ function json(body: unknown, status = 200): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (!env.PROBE_KEY) return json({ error: 'PROBE_KEY 未配置' }, 503);
+    if (!env.PROBE_KEY || env.PROBE_KEY === 'change-me') {
+      return json({ error: 'PROBE_KEY 未配置' }, 503);
+    }
 
     const key = url.searchParams.get('key') ?? request.headers.get('x-probe-key') ?? '';
     if (key !== env.PROBE_KEY) return json({ error: 'unauthorized' }, 401);

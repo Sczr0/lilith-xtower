@@ -1,7 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextRequest } from 'next/server';
 
-import { isPubliclyRoutableIp, resolveClientIp, resolveClientIpFromHeaders, slidingWindowAllow } from '../rateLimit';
+import {
+  isPubliclyRoutableIp,
+  resetRateLimitForTest,
+  resolveClientIp,
+  resolveClientIpFromHeaders,
+  slidingWindowAllow,
+} from '../rateLimit';
 
 function createRequest(headers: Record<string, string>): NextRequest {
   return { headers: new Headers(headers) } as unknown as NextRequest;
@@ -93,6 +99,8 @@ describe('isPubliclyRoutableIp', () => {
     '203.0.113.1',
     '1.1.1.1',
     '2606:4700::1',
+    '2606:4700::ABCD',
+    '::ffff:8.8.8.8',
   ])('treats %s as publicly routable', (ip) => {
     expect(isPubliclyRoutableIp(ip)).toBe(true);
   });
@@ -109,7 +117,14 @@ describe('isPubliclyRoutableIp', () => {
     '999.1.1.1',
     '::1',
     '::',
+    '0:0:0:0:0:0:0:1',
+    '0:0:0:0:0:0:0:0',
+    '::0.0.0.1',
     '::ffff:127.0.0.1',
+    '0:0:0:0:0:ffff:127.0.0.1',
+    '::ffff:10.0.0.1',
+    '::FFFF:192.168.1.1',
+    '::ffff:169.254.1.1',
     'fc00::1',
     'fd12:3456::1',
     'fe80::1',
@@ -117,6 +132,8 @@ describe('isPubliclyRoutableIp', () => {
     'not:an:ip',
     'foo::bar::baz',
     'gggg::1',
+    '1::2::3',
+    '1:2:3:4:5:6:7:8:9',
     'not-an-ip',
   ])('treats %s as not publicly routable', (ip) => {
     expect(isPubliclyRoutableIp(ip)).toBe(false);
@@ -131,6 +148,14 @@ describe('isPubliclyRoutableIp', () => {
 });
 
 describe('slidingWindowAllow', () => {
+  beforeEach(() => {
+    resetRateLimitForTest();
+  });
+
+  afterEach(() => {
+    resetRateLimitForTest();
+  });
+
   it('allows up to the limit and rejects afterwards within the window', () => {
     const key = `test:${Math.random()}`;
     const start = 1_700_000_000_000;
@@ -158,12 +183,28 @@ describe('slidingWindowAllow', () => {
 
   it('bounds memory by evicting oldest buckets when exceeding MAX_BUCKETS', () => {
     const prefix = `cap:${Math.random()}:`;
-    const ts = 2_000_000_000_000;
+    const ts = Date.now();
     expect(slidingWindowAllow(`${prefix}0`, 1, 60_000, ts)).toBe(true);
     for (let i = 1; i <= 10_005; i += 1) {
       expect(slidingWindowAllow(`${prefix}${i}`, 1, 60_000, ts)).toBe(true);
     }
-    // 最早的桶已被淘汰，再次请求该 key 会作为新桶放行而非无限膨胀 Map
+    // 最早插入的 0..5 已被淘汰，仍保留最新桶，Map 大小受 MAX_BUCKETS 约束
+    expect(slidingWindowAllow(`${prefix}6`, 1, 60_000, ts)).toBe(false);
     expect(slidingWindowAllow(`${prefix}0`, 1, 60_000, ts)).toBe(true);
+  });
+
+  it('evicts the least recently used bucket when full', () => {
+    const prefix = `lru:${Math.random()}:`;
+    const ts = Date.now();
+    expect(slidingWindowAllow(`${prefix}A`, 1, 60_000, ts)).toBe(true);
+    expect(slidingWindowAllow(`${prefix}B`, 1, 60_000, ts)).toBe(true);
+    // 再次访问 A（命中限流）应刷新最近使用顺序
+    expect(slidingWindowAllow(`${prefix}A`, 1, 60_000, ts)).toBe(false);
+    for (let i = 0; i < 9_998; i += 1) {
+      expect(slidingWindowAllow(`${prefix}${i}`, 1, 60_000, ts)).toBe(true);
+    }
+    expect(slidingWindowAllow(`${prefix}overflow`, 1, 60_000, ts)).toBe(true);
+    expect(slidingWindowAllow(`${prefix}A`, 1, 60_000, ts)).toBe(false);
+    expect(slidingWindowAllow(`${prefix}B`, 1, 60_000, ts)).toBe(true);
   });
 });

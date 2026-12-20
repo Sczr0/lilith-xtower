@@ -87,4 +87,39 @@ describe('createSemaphore', () => {
     await expect(first).resolves.toBeUndefined();
     await expect(third).resolves.toBe('ok');
   });
+
+  it('keeps capacity intact when all queued waiters abort before release', async () => {
+    const gate = createSemaphore(1, { maxQueue: 2 });
+    let releaseFirst!: () => void;
+    const first = gate.run(() => new Promise<void>((resolve) => { releaseFirst = resolve; }));
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const second = gate.run(async () => 'never-1', { signal: ac1.signal });
+    const third = gate.run(async () => 'never-2', { signal: ac2.signal });
+
+    ac1.abort(new Error('a1'));
+    ac2.abort(new Error('a2'));
+    await expect(second).rejects.toThrow('a1');
+    await expect(third).rejects.toThrow('a2');
+
+    releaseFirst();
+    await expect(first).resolves.toBeUndefined();
+
+    let active = 0;
+    let peak = 0;
+    const releaseTask = Promise.withResolvers<void>();
+    const trackTask = async (wait: Promise<void>) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await wait;
+      active -= 1;
+    };
+    const fourth = gate.run(() => trackTask(releaseTask.promise));
+    const fifth = gate.run(() => trackTask(Promise.resolve()));
+    await Promise.resolve();
+    expect(active).toBe(1);
+    releaseTask.resolve();
+    await Promise.all([fourth, fifth]);
+    expect(peak).toBe(1);
+  });
 });

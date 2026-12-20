@@ -35,6 +35,7 @@ import { ensureAuthSessionKey, getAuthSession } from '@/app/lib/auth/session';
 import { revokeAuthSession } from '@/app/lib/auth/sessionRevocation';
 import { exchangeBackendToken } from '@/app/lib/auth/phi-session';
 import { getSeekendApiBaseUrl } from '@/app/lib/auth/upstream';
+import { resetRateLimitForTest } from '@/app/lib/api/rateLimit';
 import { POST } from '../route';
 
 describe('api/session/login', () => {
@@ -69,7 +70,7 @@ describe('api/session/login', () => {
     ) as unknown as typeof fetch;
 
     const request = {
-      headers: new Headers(),
+      headers: new Headers({ 'content-type': 'application/json' }),
       json: vi.fn().mockResolvedValue({
         credential: { type: 'session', token: 'token', timestamp: Date.now() },
         taptapVersion: 'cn',
@@ -96,7 +97,7 @@ describe('api/session/login', () => {
     ) as unknown as typeof fetch;
 
     const request = {
-      headers: new Headers(),
+      headers: new Headers({ 'content-type': 'application/json' }),
       json: vi.fn().mockResolvedValue({
         credential: { type: 'session', token: 'token', timestamp: Date.now() },
         taptapVersion: 'cn',
@@ -110,6 +111,39 @@ describe('api/session/login', () => {
     expect(body.code).toBeUndefined();
     // 说明：上游 detail 不再回显，统一使用受控文案
     expect(body.message).toBe('登录凭证已过期或无效，请重新登录');
+  });
+
+  it('rate limits login attempts per client IP before parsing body', async () => {
+    resetRateLimitForTest();
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const makeRequest = () => ({
+      headers: new Headers({ 'content-type': 'text/plain', 'x-forwarded-for': '203.0.113.88' }),
+      json: vi.fn(),
+    });
+
+    for (let index = 0; index < 30; index += 1) {
+      const response = await POST(makeRequest() as never);
+      expect(response.status).toBe(415);
+    }
+    const limited = await POST(makeRequest() as never);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('cache-control')).toBe('no-store');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-JSON form posts before touching upstream', async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const request = {
+      headers: new Headers({ 'content-type': 'text/plain' }),
+      json: vi.fn(),
+    };
+
+    const response = await POST(request as never);
+    expect(response.status).toBe(415);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('clears previous account backendAccessToken/consent, rotates sessionKey, and cancels upstream body on success', async () => {
@@ -136,7 +170,7 @@ describe('api/session/login', () => {
     mockExchangeBackendToken.mockResolvedValue(null);
 
     const request = {
-      headers: new Headers(),
+      headers: new Headers({ 'content-type': 'application/json' }),
       json: vi.fn().mockResolvedValue({
         credential: { type: 'session', token: 'new-user-token', timestamp: Date.now() },
         taptapVersion: 'cn',

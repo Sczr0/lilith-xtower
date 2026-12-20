@@ -13,6 +13,7 @@ import {
 import { revokeAuthSession } from '@/app/lib/auth/sessionRevocation';
 import { getSeekendApiBaseUrl } from '@/app/lib/auth/upstream';
 import { upstreamFetch } from '@/app/lib/api/upstreamFetch';
+import { resolveClientIpFromHeaders, slidingWindowAllow } from '@/app/lib/api/rateLimit';
 import type { AuthCredential, TapTapVersion } from '@/app/lib/types/auth';
 
 export const runtime = 'nodejs';
@@ -20,6 +21,9 @@ export const dynamic = 'force-dynamic';
 
 const GLOBAL_BAN_STATUS = 403;
 const GLOBAL_BAN_CODE = 'FORBIDDEN';
+const LOGIN_RATE_LIMIT = 30;
+const LOGIN_RATE_WINDOW_MS = 60_000;
+const UNKNOWN_IP_LIMIT_MULTIPLIER = 10;
 
 type LoginRequestBody = {
   credential?: unknown;
@@ -95,6 +99,23 @@ function parseCredential(value: unknown): AuthCredential | null {
 
 export async function POST(request: NextRequest) {
   try {
+    const ip = resolveClientIpFromHeaders(request.headers);
+    const limit = ip === 'unknown' ? LOGIN_RATE_LIMIT * UNKNOWN_IP_LIMIT_MULTIPLIER : LOGIN_RATE_LIMIT;
+    if (!slidingWindowAllow(`session-login:${ip}`, limit, LOGIN_RATE_WINDOW_MS)) {
+      return NextResponse.json(
+        { success: false, message: '请求过于频繁，请稍后重试' },
+        { status: 429, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
+    const contentType = request.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      return NextResponse.json(
+        { success: false, message: '请求格式无效' },
+        { status: 415, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
     const body = (await request.json().catch(() => ({}))) as LoginRequestBody;
     const credential = parseCredential(body.credential);
     if (!credential) {

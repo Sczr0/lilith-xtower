@@ -21,6 +21,7 @@ export default defineConfig({
     name: 'taptap-flow',
     compatibilityDate: '2025-09-01',
     entrypoint: 'src/index.ts',
+    workersDev: false,
     triggers: [
       // 只接管扫码登录这两个端点；其余 /api/* 仍走源站。
       // 注意：zone 必须是**实际承载流量**的那个——`lilith.xtower.site` 在 xtower.site 里只是灰云 CNAME，
